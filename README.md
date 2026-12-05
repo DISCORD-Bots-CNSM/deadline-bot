@@ -1,0 +1,133 @@
+# Le Cyber Sec Deadline Bot
+
+Posts a reminder in Discord **7 days before** each Moodle deadline, tells you
+when a due date moves, and lets anyone add deadlines that aren't on Moodle.
+
+| Command | What it does |
+|---|---|
+| `/deadline list` | Upcoming deadlines (Moodle + added ones) |
+| `/deadline add title date [time]` | Add one, e.g. `Lab report` `12/12/2026` `17:00` |
+| `/deadline remove id` | Remove one you added (ID from `/deadline list`) |
+| `/deadline refresh` | Check Moodle right now |
+
+Moodle is checked every 3 hours. Reminders are posted once each; if the bot
+was offline when a reminder was due, it posts it as soon as it's back.
+
+---
+
+## 1. Create the bot account (Ernest, server owner)
+
+1. Go to <https://discord.com/developers/applications> → **New Application** → name it (e.g. *Deadline Bot*).
+2. **Bot** tab → **Reset Token** → copy it. This goes in `.env` as `DISCORD_TOKEN`.
+   Treat it like a password. If it ever leaks, press Reset Token again.
+3. **OAuth2 → URL Generator**: tick **bot** and **applications.commands**.
+   Under bot permissions tick **View Channels**, **Send Messages**, **Embed Links**.
+4. Open the generated URL and add the bot to **Le Cyber Sec**.
+5. Make sure the bot's role can see and post in **#📅-deadlines**.
+
+## 2. Get the Moodle link
+
+Moodle → **Calendar** → **Import or export calendars** → **Export calendar**:
+- Events to export: **All courses**
+- Time period: **Recent and upcoming** (not *Custom*, which is a fixed range that won't roll forward)
+- **Get calendar URL** → copy into `.env` as `MOODLE_ICAL_URL`.
+
+The link is private (it contains a token). If it leaks, regenerate the token
+from the same Moodle page; the old link stops working.
+
+## 3. Run it (friend hosting)
+
+### Option A: Docker (recommended)
+
+```bash
+cd deadline-bot
+cp .env.example .env     # then fill in the 3 values
+docker compose up -d --build
+docker compose logs -f   # should show "Logged in as Deadline Bot"
+```
+
+`restart: unless-stopped` brings it back after reboots. Sent reminders and
+added deadlines are saved in `./data/`, so restarts don't re-send anything.
+After changing `.env`: `docker compose up -d` again.
+
+### Option B: plain Python
+
+Needs Python 3.10+.
+
+```bash
+cd deadline-bot
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env               # Windows: copy .env.example .env
+# edit .env and fill in the token, channel ID and Moodle link
+python bot.py
+```
+
+You should see `Logged in as Deadline Bot ... commands synced`. Slash
+commands can take a minute to appear in Discord the first time.
+
+### Keep it running (Linux / Raspberry Pi / VPS)
+
+Create `/etc/systemd/system/deadline-bot.service`:
+
+```ini
+[Unit]
+Description=Le Cyber Sec deadline bot
+After=network-online.target
+
+[Service]
+WorkingDirectory=/home/USER/deadline-bot
+ExecStart=/home/USER/deadline-bot/.venv/bin/python bot.py
+Restart=always
+User=USER
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then `sudo systemctl enable --now deadline-bot` and check logs with
+`journalctl -u deadline-bot -f`.
+
+On Windows, a simple option is Task Scheduler → "At log on" → run
+`.venv\Scripts\python.exe bot.py` in the bot folder.
+
+## Settings (`.env`)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `REMINDER_DAYS` | `7` | Days before to remind. `7,1` adds a "due tomorrow" one |
+| `CHECK_INTERVAL_HOURS` | `3` | How often to check Moodle |
+| `TIMEZONE` | `Europe/Dublin` | Time zone for dates |
+| `DATA_FILE` | `data.json` | Where added deadlines and sent reminders are saved |
+
+## Files
+
+- `bot.py`: Discord side (commands, posting)
+- `deadlines.py`: Moodle parsing and reminder logic
+- `data.json`: created automatically; back it up if you move hosts
+
+## Development & deployment
+
+Code lives at <https://github.com/Adam-Nix/deadline-bot>. **Merging to `main`
+deploys automatically** to the TrueNAS server:
+
+1. Clone the repo, make a branch, open a pull request.
+2. The **Check** job compiles the code and builds the Docker image.
+3. When it's merged to `main`, the **Deploy** job runs on the NAS: it copies
+   the code into the bot folder and runs `docker compose up -d --build`, then
+   checks the container is running.
+
+The server's `.env` (Discord token, Moodle link) and `data/` are never in git
+and are never touched by a deploy. To re-deploy without a code change:
+**Actions → CI / Deploy → Run workflow**.
+
+### Server setup (one-time, owner only)
+
+The deploy job runs on a self-hosted runner on the NAS (`deploy/runner/`):
+
+1. Set the repo variable `DEPLOY_DIR` (Settings → Secrets and variables →
+   Actions → Variables) to the bot folder's absolute path on the NAS.
+2. On the NAS: `cd <bot folder>/deploy/runner && cp .env.example .env`,
+   fill in `DEPLOY_DIR` and a fresh `RUNNER_TOKEN`, then `docker compose up -d`.
+3. The runner should show as **Idle** under Settings → Actions → Runners.

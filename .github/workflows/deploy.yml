@@ -1,0 +1,90 @@
+name: CI / Deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Never run two deploys at once; a newer push waits for the current one.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Compile
+        run: python -m py_compile bot.py deadlines.py
+
+      - name: Build image
+        run: docker build -t deadline-bot:ci .
+
+  deploy:
+    name: Deploy to TrueNAS
+    needs: check
+    # Only main deploys. PRs stop after "check".
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: [self-hosted, truenas, deadline-bot]
+    env:
+      # Absolute path of the bot folder ON THE NAS (repo variable, set once).
+      DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+      APP_UID: "3000"
+      APP_GID: "986"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sanity-check target
+        run: |
+          set -eu
+          if [ -z "${DEPLOY_DIR}" ]; then
+            echo "::error::Repo variable DEPLOY_DIR is not set (Settings > Secrets and variables > Actions > Variables)."
+            exit 1
+          fi
+          if [ ! -f "${DEPLOY_DIR}/.env" ]; then
+            echo "::error::${DEPLOY_DIR}/.env not found. Is DEPLOY_DIR right, and is it mounted into the runner at the same path?"
+            exit 1
+          fi
+
+      - name: Copy code to server
+        # Only tracked files are written, so .env and data/ are never touched.
+        run: |
+          set -eu
+          git archive --format=tar HEAD | tar -x --no-same-owner -C "${DEPLOY_DIR}"
+          # Keep files editable over SMB by the dataset owner.
+          if [ "$(id -u)" = "0" ]; then
+            git ls-files -z | (cd "${DEPLOY_DIR}" && xargs -0 chown "${APP_UID}:${APP_GID}") || true
+          fi
+
+      - name: Build and restart bot
+        working-directory: ${{ vars.DEPLOY_DIR }}
+        run: |
+          set -eu
+          docker compose up -d --build --remove-orphans
+          docker image prune -f >/dev/null
+
+      - name: Verify it is running
+        run: |
+          set -eu
+          sleep 20
+          state=$(docker inspect -f '{{.State.Status}} restarts={{.RestartCount}}' deadline-bot)
+          echo "deadline-bot: ${state}"
+          docker logs --tail 30 deadline-bot 2>&1 | grep -v -i token || true
+          case "$state" in
+            "running restarts=0") ;;
+            *) echo "::error::Bot is not healthy after deploy"; exit 1 ;;
+          esac

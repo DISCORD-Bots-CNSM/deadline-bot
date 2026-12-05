@@ -1,0 +1,32 @@
+# GitHub Actions runner for deadline-bot. Runs ON the TrueNAS box.
+# It connects out to GitHub (no ports opened) and runs the "Deploy" job.
+#
+#   cp .env.example .env    # fill in DEPLOY_DIR and RUNNER_TOKEN
+#   docker compose up -d
+#
+# The bot folder is mounted at the SAME path as on the host, so the
+# docker compose run inside this container resolves ./data correctly.
+services:
+  github-runner:
+    image: myoung34/github-runner:latest
+    container_name: deadline-bot-runner
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      REPO_URL: https://github.com/Adam-Nix/deadline-bot
+      RUNNER_SCOPE: repo
+      RUNNER_NAME: truenas-deadline-bot
+      LABELS: truenas,deadline-bot
+      RUNNER_WORKDIR: /tmp/runner/work
+      # Keep the registration so restarts don't need a new token.
+      CONFIGURED_ACTIONS_RUNNER_FILES_DIR: /runner/state
+      DISABLE_AUTOMATIC_DEREGISTRATION: "true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./state:/runner/state
+      - ${DEPLOY_DIR}:${DEPLOY_DIR}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

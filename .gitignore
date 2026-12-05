@@ -1,0 +1,9 @@
+.env
+data.json
+data.tmp
+__pycache__/
+.venv/
+data/
+backup-*/
+deploy/runner/.env
+deploy/runner/state/

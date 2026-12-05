@@ -1,0 +1,24 @@
+services:
+  deadline-bot:
+    build: .
+    container_name: deadline-bot
+    env_file: .env
+    environment:
+      - DATA_FILE=/data/data.json
+      - TZ=Europe/Dublin
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
+    # The bot rewrites data.json every 15 min. If that stops for 40 min,
+    # the reminder loop is stuck and the container shows as "unhealthy".
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time() - os.path.getmtime('/data/data.json') < 2400 else 1)"]
+      interval: 5m
+      timeout: 10s
+      start_period: 2m
+      retries: 2
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
