@@ -2,13 +2,16 @@
 
 Reads deadlines from a Moodle calendar link, posts a reminder in Discord
 before each one is due, and lets people add their own with /deadline add.
+Also knows the exam timetable (EXAMS below) and rates how cooked everyone is.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timedelta
+import random
+import re
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -37,6 +40,33 @@ STORE = Store(Path(os.environ.get("DATA_FILE", "data.json")))
 LIST_LIMIT = 15
 EMBED_LIMIT = 4000  # Discord caps embed descriptions at 4096 characters
 
+# ------------------------------------------------------------ exam timetable
+# Edit this list and push to update. (name, module code, start, end, room)
+EXAMS = [
+    ("Applied Cryptography", "CRYP 08004", "2026-12-07 14:00", "16:30",
+     "Moylish 09C01-09C02"),
+    ("Server Admin: Applications", "HNET 08006", "2026-12-08 14:00", "16:00",
+     "Moylish 08A501-08A505"),
+    ("IT Governance & Management", "COSM 08004", "2026-12-10 09:30", "12:00",
+     "Moylish 09C01-09C02"),
+    ("Digital Forensics", "COMP 08083", "2026-12-11 14:00", "16:00",
+     "Moylish Sports Hall"),
+    ("Secure Public Cloud Services", "SNET 08008", "2026-12-14 09:30", "11:30",
+     "Moylish 08A108-08A109"),
+]
+EXAM_REMINDER_DAYS = [14, 7, 1]
+GOOD_LUCK_AT = time(8, 0)       # exam-morning message
+WEEKLY_REPORT_AT = time(9, 0)   # Monday cooked report
+
+
+def exam_deadlines() -> list[Deadline]:
+    out = []
+    for name, code, start, end, room in EXAMS:
+        due = datetime.strptime(start, "%Y-%m-%d %H:%M").replace(tzinfo=TZ)
+        out.append(Deadline(f"exam:{code}", f"🎓 EXAM: {name}", due,
+                            f"{room} · ends {end}", "exam"))
+    return out
+
 
 class DeadlineBot(discord.Client):
     def __init__(self) -> None:
@@ -47,6 +77,8 @@ class DeadlineBot(discord.Client):
         # Runs once per start. on_ready also fires after every reconnect, and
         # re-syncing commands each time wastes requests and can hit rate limits.
         self.tree.add_command(deadline)
+        self.tree.add_command(cooked_cmd)
+        self.tree.add_command(exams_cmd)
         synced = await self.tree.sync()
         log.info("%d commands synced", len(synced))
         check_loop.start()
@@ -89,7 +121,7 @@ async def fetch_moodle() -> bool:
 
 
 def all_deadlines() -> list[Deadline]:
-    return moodle_cache + STORE.manual_deadlines()
+    return moodle_cache + STORE.manual_deadlines() + exam_deadlines()
 
 
 def upcoming() -> list[Deadline]:
@@ -104,25 +136,29 @@ def short_id(d: Deadline) -> int:
 def describe(d: Deadline) -> str:
     course = f" · {d.course}" if d.course else ""
     tag = f" ✍️ `#{short_id(d)}`" if d.source == "manual" else ""
-    return f"**{d.title}**{tag}{course}\nDue <t:{d.unix}:F> (<t:{d.unix}:R>)"
+    verb = "Starts" if d.source == "exam" else "Due"
+    return f"**{d.title}**{tag}{course}\n{verb} <t:{d.unix}:F> (<t:{d.unix}:R>)"
 
 
 def reminder_embed(d: Deadline, days: int) -> discord.Embed:
-    left = d.due - datetime.now(TZ)
-    if left <= timedelta(days=1):
-        head = "⚠️ Due within 24 hours!"
-        colour = discord.Colour.red()
-    elif days >= 7:
-        head = "⏰ Due in about a week"
-        colour = discord.Colour.gold()
+    # Base the heading on the real time left, not on which reminder fired
+    # (if the bot was offline, a "7 days" reminder can go out much later).
+    now = datetime.now(TZ)
+    days_left = (d.due.date() - now.date()).days
+    what = "Exam" if d.source == "exam" else "Due"
+    if days_left <= 0:
+        head, colour = f"⚠️ {what} today!", discord.Colour.red()
+    elif days_left == 1:
+        head, colour = f"⚠️ {what} tomorrow!", discord.Colour.red()
+    elif days_left < 6:
+        head, colour = f"⏰ {what} in {days_left} days", discord.Colour.orange()
+    elif days_left <= 8:
+        head, colour = f"⏰ {what} in about a week", discord.Colour.gold()
     else:
-        head = f"⏰ Due in {left.days + 1} days"
-        colour = discord.Colour.orange()
+        head, colour = f"📚 {what} in {days_left} days", discord.Colour.blurple()
     e = discord.Embed(title=head, description=describe(d), colour=colour)
-    if d.source == "manual":
-        e.set_footer(text="Added with /deadline add")
-    else:
-        e.set_footer(text="From Moodle")
+    footer = {"manual": "Added with /deadline add", "exam": "Exam timetable"}
+    e.set_footer(text=footer.get(d.source, "From Moodle"))
     return e
 
 
@@ -146,7 +182,98 @@ def can_remove(user: discord.abc.User, entry: dict) -> bool:
     return bool(perms and perms.manage_messages)
 
 
+# -------------------------------------------------------------- cooked meter
+
+WEIGHT_RE = re.compile(r"\((\d{1,3})\s*%\)")
+LEVELS = [  # (upper bound, emoji, name, prognosis lines)
+    (15, "🧊", "Chilling", [
+        "Touch grass while you still can.",
+        "Suspiciously calm. Check Moodle again.",
+    ]),
+    (35, "🍞", "Lightly toasted", [
+        "A bit warm. Nothing a coffee can't fix.",
+        "Manageable, if you start before 11pm the night before.",
+    ]),
+    (55, "🥩", "Medium rare", [
+        "Starting to sizzle. Maybe close Discord?",
+        "Time to actually open the lecture slides.",
+    ]),
+    (75, "🔥", "Cooked", [
+        "Library is your new home.",
+        "Sleep schedule: optional.",
+    ]),
+    (90, "💀", "Absolutely cooked", [
+        "Prognosis: no sleep, energy drinks.",
+        "Your future self called. He's not okay.",
+    ]),
+    (101, "☠️", "Burnt to a crisp", [
+        "It was nice knowing you all.",
+        "Pray. Then revise. Mostly revise.",
+    ]),
+]
+
+
+def cooked_score(items: list[Deadline], now: datetime) -> tuple[int, int, int]:
+    """Return (percent, deadlines this week, exams in the next 2 weeks).
+
+    Deadlines count for the next 7 days, exams for the next 14. Each one
+    weighs more the closer it is; bigger assignments ("(20%)" in the Moodle
+    title) weigh more, and exams weigh the most.
+    """
+    score, n_dead, n_exam = 0.0, 0, 0
+    for d in items:
+        days = (d.due - now).total_seconds() / 86400
+        if days <= 0:
+            continue
+        if d.source == "exam":
+            window, weight = 14, 24
+            if days > window:
+                continue
+            n_exam += 1
+        else:
+            window = 7
+            if days > window:
+                continue
+            m = WEIGHT_RE.search(d.title)
+            weight = 8 + (min(int(m.group(1)), 100) / 4 if m else 4)
+            n_dead += 1
+        closeness = max(0.3, 1 - days / window)
+        score += weight * closeness
+    return min(100, round(score)), n_dead, n_exam
+
+
+def cooked_embed(now: datetime | None = None, title: str = "🔥 Cooked meter"
+                 ) -> discord.Embed:
+    now = now or datetime.now(TZ)
+    items = upcoming()
+    pct, n_dead, n_exam = cooked_score(items, now)
+    emoji, name, lines = next((e, n, l) for b, e, n, l in LEVELS if pct < b)
+    filled = round(pct / 10)
+    bar = "🟥" * filled + "⬛" * (10 - filled)
+    parts = [f"{bar}\n**{pct}% · {emoji} {name}**", ""]
+    bits = []
+    if n_dead:
+        bits.append(f"{n_dead} deadline{'s' * (n_dead != 1)} this week")
+    if n_exam:
+        bits.append(f"{n_exam} exam{'s' * (n_exam != 1)} in the next 2 weeks")
+    parts.append(", ".join(bits) + "." if bits else "Nothing due soon.")
+    if items:
+        nxt = items[0]
+        parts.append(f"Next up: **{nxt.title}** <t:{nxt.unix}:R>")
+    parts += ["", f"*{random.choice(lines)}*"]
+    colour = discord.Colour.from_rgb(min(255, 60 + pct * 2), max(0, 200 - pct * 2), 40)
+    return discord.Embed(title=title, description="\n".join(parts), colour=colour)
+
+
 # --------------------------------------------------------------- main loop
+
+def _mark(key: str) -> bool:
+    """Remember a one-off post. Returns False if it was already sent."""
+    if key in STORE.data["sent"]:
+        return False
+    STORE.data["sent"].append(key)
+    return True
+
 
 async def run_check() -> None:
     now = datetime.now(TZ)
@@ -155,11 +282,33 @@ async def run_check() -> None:
 
     deadlines = all_deadlines()
     moved = find_moved(deadlines, STORE, now)
-    reminders = due_reminders(deadlines, STORE, now, REMINDER_DAYS)
+    reminders = due_reminders([d for d in deadlines if d.source != "exam"],
+                              STORE, now, REMINDER_DAYS)
+    exam_reminders = due_reminders([d for d in deadlines if d.source == "exam"],
+                                   STORE, now, EXAM_REMINDER_DAYS)
+    # First time this timetable is seen: post it once instead of one reminder
+    # per exam (the reminders above are already marked as sent).
+    exams = exam_deadlines()
+    announce = bool(exams) and _mark(
+        f"exams-announced|{exams[0].due.isoformat()}|v1")
+    if not announce:
+        reminders += exam_reminders
+
+    # Exam-morning good luck (once per exam, from 8am until it starts)
+    luck = [d for d in exam_deadlines()
+            if d.due.date() == now.date() and now.time() >= GOOD_LUCK_AT
+            and now < d.due and _mark(f"{d.uid}|{d.due.isoformat()}|luck")]
+
+    # Monday-morning cooked report (once per week)
+    weekly = False
+    if now.weekday() == 0 and now.time() >= WEEKLY_REPORT_AT:
+        stamp = datetime.combine(now.date(), WEEKLY_REPORT_AT, tzinfo=TZ)
+        weekly = _mark(f"weekly-cooked|{stamp.isoformat()}|report")
+
     prune(STORE, now)
     STORE.save()  # also the heartbeat the Docker healthcheck watches
 
-    if not (moved or reminders):
+    if not (moved or reminders or luck or weekly or announce):
         return
     ch = await get_channel()
     if ch is None:
@@ -169,8 +318,18 @@ async def run_check() -> None:
             title="📅 Deadline moved",
             description=f"{describe(d)}\nWas: <t:{int(old.timestamp())}:F>",
             colour=discord.Colour.blue()))
+    if announce:
+        await ch.send(embed=exams_embed(now, "🎓 Exams are coming! Here's the timetable"))
     for d, days in reminders:
         await ch.send(embed=reminder_embed(d, days))
+    for d in luck:
+        await ch.send(embed=discord.Embed(
+            title="🍀 Good luck today!",
+            description=(f"{describe(d)}\n\nBring your **student card**, a pen, "
+                         "and get there 15 minutes early. You've got this 💪"),
+            colour=discord.Colour.green()))
+    if weekly:
+        await ch.send(embed=cooked_embed(now, "📊 Monday cooked report"))
 
 
 @tasks.loop(minutes=15)
@@ -343,13 +502,43 @@ async def help_cmd(inter: discord.Interaction) -> None:
                       description=(
         f"Deadlines come from Moodle automatically (checked every "
         f"{CHECK_HOURS:g}h). Reminders go to <#{CHANNEL_ID}> {days} day(s) "
-        "before each one, and when a due date moves.\n\n"
+        "before each one, and when a due date moves. Exams get reminders "
+        "14, 7 and 1 day before, plus a good-luck message that morning.\n\n"
         "**/deadline list** – what's coming up (`private: True` shows only you)\n"
         "**/deadline add** – add something that isn't on Moodle. Pick the date "
         "from the suggestions, or type `12/12`, `tomorrow`, `fri`…\n"
         "**/deadline remove** – remove one you added (pick it from the list)\n"
-        "**/deadline refresh** – check Moodle now"))
+        "**/deadline refresh** – check Moodle now\n"
+        "**/exams** – exam timetable with countdowns\n"
+        "**/cooked** – how cooked are we? 🔥"))
     await inter.response.send_message(embed=e, ephemeral=True)
+
+
+@app_commands.command(name="cooked", description="How cooked are we? 🔥")
+async def cooked_cmd(inter: discord.Interaction) -> None:
+    await inter.response.send_message(embed=cooked_embed())
+
+
+def exams_embed(now: datetime | None = None,
+                title: str = "🎓 Exam timetable") -> discord.Embed:
+    now = now or datetime.now(TZ)
+    lines = []
+    for (name, code, start, end, room), d in zip(EXAMS, exam_deadlines()):
+        if d.due < now - timedelta(hours=3):
+            lines.append(f"~~{name}~~ ✅")
+            continue
+        lines.append(f"**{name}** · {code}\n<t:{d.unix}:F> – {end} · {room}\n"
+                     f"Starts <t:{d.unix}:R>")
+    e = discord.Embed(title=title, description="\n\n".join(lines),
+                      colour=discord.Colour.purple())
+    e.set_footer(text="Reminders 14, 7 and 1 day before · good-luck message "
+                      "on the morning · /cooked to see how bad it is")
+    return e
+
+
+@app_commands.command(name="exams", description="Exam timetable with countdowns")
+async def exams_cmd(inter: discord.Interaction) -> None:
+    await inter.response.send_message(embed=exams_embed())
 
 
 @tree.error
