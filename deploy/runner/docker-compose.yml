@@ -13,7 +13,7 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      REPO_URL: https://github.com/Adam-Nix/deadline-bot
+      REPO_URL: https://github.com/DISCORD-Bots-CNSM/deadline-bot
       RUNNER_SCOPE: repo
       RUNNER_NAME: truenas-deadline-bot
       LABELS: truenas,deadline-bot

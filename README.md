@@ -109,7 +109,7 @@ On Windows, a simple option is Task Scheduler → "At log on" → run
 
 ## Development & deployment
 
-Code lives at <https://github.com/Adam-Nix/deadline-bot>. **Merging to `main`
+Code lives at <https://github.com/DISCORD-Bots-CNSM/deadline-bot>. **Merging to `main`
 deploys automatically** to the TrueNAS server:
 
 1. Clone the repo, make a branch, open a pull request.
