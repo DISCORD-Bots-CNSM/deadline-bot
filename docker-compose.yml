@@ -6,6 +6,7 @@ services:
     environment:
       - DATA_FILE=/data/data.json
       - TZ=Europe/Dublin
+      - REMINDER_DAYS=7,1
     volumes:
       - ./data:/data
     restart: unless-stopped
