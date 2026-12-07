@@ -79,6 +79,7 @@ class DeadlineBot(discord.Client):
         self.tree.add_command(deadline)
         self.tree.add_command(cooked_cmd)
         self.tree.add_command(exams_cmd)
+        self.tree.add_command(excuse_cmd)
         synced = await self.tree.sync()
         log.info("%d commands synced", len(synced))
         check_loop.start()
@@ -510,7 +511,8 @@ async def help_cmd(inter: discord.Interaction) -> None:
         "**/deadline remove** – remove one you added (pick it from the list)\n"
         "**/deadline refresh** – check Moodle now\n"
         "**/exams** – exam timetable with countdowns\n"
-        "**/cooked** – how cooked are we? 🔥"))
+        "**/cooked** – how cooked are we? 🔥\n"
+        "**/excuse** – an official excuse for a late assignment 🎲"))
     await inter.response.send_message(embed=e, ephemeral=True)
 
 
@@ -539,6 +541,66 @@ def exams_embed(now: datetime | None = None,
 @app_commands.command(name="exams", description="Exam timetable with countdowns")
 async def exams_cmd(inter: discord.Interaction) -> None:
     await inter.response.send_message(embed=exams_embed())
+
+
+# ------------------------------------------------------------------ /excuse
+
+EXCUSE_OPENERS = [
+    "Sorry it's late,", "Unfortunately,", "In my defence,",
+    "I would have submitted on time, but", "As you can probably guess,",
+    "Before you deduct marks,", "Long story short,",
+]
+EXCUSES = [
+    "my router achieved sentience and refused to forward my packets",
+    "my laptop installed 147 Windows updates at 23:58",
+    "Moodle and I are currently not on speaking terms",
+    "my assignment was encrypted with AES-256 and I lost the key",
+    "a Linux update broke my bootloader and my will to live",
+    "I accidentally ran rm -rf ./ in the wrong folder",
+    "my cat walked across the keyboard and pushed to production",
+    "my DNS couldn't resolve the word 'deadline'",
+    "I got stuck in a Vim session and couldn't exit",
+    "my code worked on my machine, but my machine stopped working",
+    "the bus to Moylish was replaced by a single goat",
+    "I was doing penetration testing on my own sleep schedule",
+    "my firewall blocked all incoming motivation",
+    "I spent 6 hours subnetting my bedroom",
+    "I was in a ranked match that lasted 4 days",
+    "my VPN said I was in a timezone where it's still yesterday",
+    "ChatGPT and I had creative differences",
+    "a solar flare flipped exactly the bits that mattered",
+    "my assignment is stuck in a TCP retransmission loop",
+    "my USB stick has developed trust issues",
+    "the dog ate my SSD",
+    "I was socially engineered into watching one more episode",
+    "Git said 'merge conflict' and I took it personally",
+    "my essay got flagged as malware by my own antivirus",
+    "I submitted it, but it's still waiting in a print queue at Moylish",
+    "I accidentally DDoS'd myself refreshing Moodle",
+    "my keyboard's Ctrl, C and V keys all broke at the same time",
+    "the Wi-Fi in the library was running on dial-up",
+    "I mistook the deadline for a soft suggestion",
+    "I was waiting for the Docker container to finish building",
+]
+EXCUSE_CLOSERS = [
+    "I'm sure you understand.", "This won't happen again (it will).",
+    "Please accept this as a formal apology.", "Thank you for your compassion.",
+    "I have attached a screenshot as proof (I have not).", "",
+]
+
+
+@app_commands.command(name="excuse", description="Generate an excuse for a late assignment 🎲")
+@app_commands.describe(assignment="What's late, e.g. Networking lab report (optional)")
+async def excuse_cmd(inter: discord.Interaction,
+                     assignment: app_commands.Range[str, 1, 100] | None = None) -> None:
+    what = f" for **{assignment.strip()}**" if assignment else ""
+    text = " ".join(x for x in (random.choice(EXCUSE_OPENERS),
+                                random.choice(EXCUSES) + ".",
+                                random.choice(EXCUSE_CLOSERS)) if x)
+    e = discord.Embed(title=f"🎲 Official excuse{what}", description=f"*\"{text}\"*",
+                      colour=discord.Colour.teal())
+    e.set_footer(text=f"Generated for {inter.user.display_name} · results not guaranteed")
+    await inter.response.send_message(embed=e)
 
 
 @tree.error
