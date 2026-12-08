@@ -21,6 +21,7 @@ from discord import app_commands
 from discord.ext import tasks
 from dotenv import load_dotenv
 
+import ctf
 from deadlines import (Deadline, Store, due_reminders, find_moved,
                        parse_due, parse_moodle_ical, prune)
 
@@ -96,6 +97,7 @@ class DeadlineBot(discord.Client):
         self.tree.add_command(excuse_cmd)
         self.tree.add_command(freedom_cmd)
         self.add_dynamic_items(PollButton)  # buttons keep working after restarts
+        ctf.setup(self, STORE, TZ)  # CTF of the day (ctf.py)
         synced = await self.tree.sync()
         log.info("%d commands synced", len(synced))
         check_loop.start()
@@ -725,7 +727,7 @@ async def on_command_error(inter: discord.Interaction,
     # Without this, a failing command just shows "The application did not
     # respond" in Discord with no explanation.
     if isinstance(error, app_commands.CommandOnCooldown):
-        msg = f"⏳ Moodle was just checked. Try again in {error.retry_after:.0f}s."
+        msg = f"⏳ Slow down! Try again in {error.retry_after:.0f}s."
     else:
         log.exception("Command failed", exc_info=error)
         msg = "❌ Something went wrong. It's been logged for the host."
