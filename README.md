@@ -6,12 +6,19 @@ when a due date moves, and lets anyone add deadlines that aren't on Moodle.
 | Command | What it does |
 |---|---|
 | `/deadline list` | Upcoming deadlines (Moodle + added ones) |
+| `/deadline today` and `/deadline week` | Private quick filters for your own outstanding deadlines |
 | `/deadline add title date [time]` | Add one, e.g. `Lab report` `12/12/2026` `17:00` |
 | `/deadline remove id` | Remove one you added (ID from `/deadline list`) |
+| `/deadline alerts enable [days]` | Opt into personal deadline DMs, e.g. `7,1` |
+| `/deadline digest enable` | Get a daily DM with your next 7 days |
+| `/deadline export` | Download an `.ics` file for your upcoming deadlines |
 | `/deadline refresh` | Check Moodle right now |
 
 Moodle is checked every 3 hours. Reminders are posted once each; if the bot
-was offline when a reminder was due, it posts it as soon as it's back.
+was offline when a reminder was due, it posts it as soon as it's back. Reminder
+posts include personal **Done**, **Snooze 1d**, and **Snooze 3d** buttons. These
+only affect the person who clicked them. Personal DMs and the 08:00 daily digest
+are opt-in; digest time uses the configured timezone.
 
 ---
 
@@ -100,12 +107,19 @@ On Windows, a simple option is Task Scheduler → "At log on" → run
 | `CHECK_INTERVAL_HOURS` | `3` | How often to check Moodle |
 | `TIMEZONE` | `Europe/Dublin` | Time zone for dates |
 | `DATA_FILE` | `data.json` | Where added deadlines and sent reminders are saved |
+| `EXAMS_FILE` | `exams.json` | JSON file containing the editable exam timetable |
 
 ## Files
 
 - `bot.py`: Discord side (commands, posting)
 - `deadlines.py`: Moodle parsing and reminder logic
+- `exams.json`: exam timetable; edit this file to update exam dates, times, or rooms
 - `data.json`: created automatically; back it up if you move hosts
+
+`/deadline export` creates a current calendar **file**; it is not a live
+subscription feed. Import the file into a calendar app and export it again
+after dates change. Each user's completed deadlines are left out of their
+private filters, personal alerts, digest, and calendar export.
 
 ## Development & deployment
 

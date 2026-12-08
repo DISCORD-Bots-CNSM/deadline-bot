@@ -31,6 +31,9 @@ jobs:
       - name: Compile
         run: python -m py_compile bot.py deadlines.py
 
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
       - name: Build image
         run: docker build -t deadline-bot:ci .
 

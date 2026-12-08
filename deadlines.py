@@ -11,7 +11,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from icalendar import Calendar
+from icalendar import Calendar, Event
 
 
 @dataclass
@@ -63,6 +63,41 @@ def parse_moodle_ical(data: bytes | str, tz: ZoneInfo) -> list[Deadline]:
     return out
 
 
+def load_exams(path: Path) -> list[dict[str, str]]:
+    """Load the exam timetable from its editable JSON file."""
+    exams = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(exams, list):
+        raise ValueError(f"{path} must contain a JSON list")
+    required = {"name", "code", "start", "end", "room"}
+    for exam in exams:
+        if not isinstance(exam, dict) or not required <= exam.keys():
+            raise ValueError(f"Each exam in {path} needs {', '.join(sorted(required))}")
+        datetime.strptime(exam["start"], "%Y-%m-%d %H:%M")
+    return exams
+
+
+def deadlines_to_ical(deadlines: list[Deadline]) -> bytes:
+    """Export deadlines as an iCalendar attachment."""
+    cal = Calendar()
+    cal.add("prodid", "-//Le Cyber Sec Deadline Bot//EN")
+    cal.add("version", "2.0")
+    for deadline in deadlines:
+        event = Event()
+        event.add("uid", f"{deadline.uid}@deadline-bot")
+        event.add("dtstamp", datetime.now(timezone.utc))
+        event.add("dtstart", deadline.due)
+        event.add("dtend", deadline.due + timedelta(minutes=1))
+        event.add("summary", deadline.title)
+        description = deadline.course
+        if deadline.source:
+            description = f"{description} ({deadline.source})" if description else deadline.source
+        if description:
+            event.add("description", description)
+        event.add("transp", "TRANSPARENT")
+        cal.add_component(event)
+    return cal.to_ical()
+
+
 # ------------------------------------------------------------- saved state
 
 class Store:
@@ -70,7 +105,11 @@ class Store:
 
     def __init__(self, path: Path):
         self.path = path
-        self.data = {"manual": [], "sent": [], "known": {}, "next_id": 1}
+        self.data = {
+            "manual": [], "sent": [], "known": {}, "next_id": 1,
+            "users": {}, "completed": {}, "snoozed": {},
+            "personal_sent": [], "digest_sent": [],
+        }
         if path.exists():
             self.data.update(json.loads(path.read_text(encoding="utf-8")))
 
@@ -109,8 +148,105 @@ class Store:
             for m in self.data["manual"]
         ]
 
+    # personal settings and actions
+    def user_settings(self, user_id: int) -> dict:
+        return self.data["users"].setdefault(str(user_id), {
+            "alerts": False, "digest": False, "reminder_days": [7, 1],
+        })
+
+    def set_user_alerts(self, user_id: int, enabled: bool,
+                        reminder_days: list[int] | None = None) -> None:
+        settings = self.user_settings(user_id)
+        settings["alerts"] = enabled
+        if reminder_days is not None:
+            settings["reminder_days"] = sorted(set(reminder_days), reverse=True)
+        if not enabled:
+            prefix = f"{user_id}|"
+            self.data["snoozed"] = {
+                key: value for key, value in self.data["snoozed"].items()
+                if not key.startswith(prefix)
+            }
+        self.save()
+
+    def set_user_digest(self, user_id: int, enabled: bool) -> None:
+        self.user_settings(user_id)["digest"] = enabled
+        self.save()
+
+    def completed(self, user_id: int, uid: str) -> bool:
+        return str(user_id) in self.data["completed"].get(uid, [])
+
+    def mark_completed(self, user_id: int, uid: str) -> None:
+        completed = self.data["completed"].setdefault(uid, [])
+        if str(user_id) not in completed:
+            completed.append(str(user_id))
+        self.data["snoozed"].pop(f"{user_id}|{uid}", None)
+        self.save()
+
+    def snooze_until(self, user_id: int, uid: str) -> datetime | None:
+        value = self.data["snoozed"].get(f"{user_id}|{uid}")
+        return datetime.fromisoformat(value) if value else None
+
+    def snooze(self, user_id: int, uid: str, until: datetime) -> None:
+        self.user_settings(user_id)
+        self.data["snoozed"][f"{user_id}|{uid}"] = until.isoformat()
+        self.save()
+
+    def finish_personal_reminder(self, user_id: int, uid: str,
+                                 markers: list[str], snoozed: bool) -> None:
+        sent = set(self.data["personal_sent"])
+        sent.update(markers)
+        self.data["personal_sent"] = sorted(sent)
+        if snoozed:
+            self.data["snoozed"].pop(f"{user_id}|{uid}", None)
+
+    def mark_digest_sent(self, user_id: int, day: date) -> None:
+        self.data["digest_sent"].append(f"{user_id}|{day.isoformat()}")
+
 
 # ----------------------------------------------------------- reminder logic
+
+def personal_reminders_due(
+    deadlines: list[Deadline], store: Store, now: datetime,
+) -> list[tuple[int, Deadline, list[str], bool]]:
+    """Find opted-in users' reminders without marking them sent before delivery."""
+    sent = set(store.data["personal_sent"])
+    out = []
+    for user_text, settings in store.data["users"].items():
+        user_id = int(user_text)
+        days = settings.get("reminder_days", [7, 1])
+        for deadline in sorted(deadlines, key=lambda item: item.due):
+            if deadline.due <= now or store.completed(user_id, deadline.uid):
+                continue
+            snooze = store.snooze_until(user_id, deadline.uid)
+            if snooze and now < snooze:
+                continue
+            if not settings.get("alerts") and not snooze:
+                continue
+
+            markers = []
+            if snooze:
+                snooze_marker = (
+                    f"snooze|{user_id}|{deadline.uid}|{snooze.isoformat()}"
+                )
+                if snooze_marker in sent:
+                    continue
+                markers.append(snooze_marker)
+            else:
+                crossed = [
+                    day for day in sorted(days, reverse=True)
+                    if now >= deadline.due - timedelta(days=day)
+                    and f"{user_id}|{deadline.uid}|{deadline.due.isoformat()}|{day}"
+                    not in sent
+                ]
+                if not crossed:
+                    continue
+                markers.extend(
+                    f"{user_id}|{deadline.uid}|{deadline.due.isoformat()}|{day}"
+                    for day in crossed
+                )
+            out.append((user_id, deadline, markers, bool(snooze)))
+    return out
+
 
 def find_moved(deadlines: list[Deadline], store: Store, now: datetime
                ) -> list[tuple[Deadline, datetime]]:
@@ -162,6 +298,16 @@ def prune(store: Store, now: datetime, keep_days: int = 30) -> None:
                            if datetime.fromisoformat(v) > cutoff}
     store.data["sent"] = [s for s in store.data["sent"]
                           if datetime.fromisoformat(s.split("|")[1]) > cutoff]
+    store.data["personal_sent"] = [
+        marker for marker in store.data["personal_sent"]
+        if (datetime.fromisoformat(marker.split("|")[3]) > cutoff
+            if marker.startswith("snooze|")
+            else datetime.fromisoformat(marker.split("|")[2]) > cutoff)
+    ]
+    store.data["digest_sent"] = [
+        marker for marker in store.data["digest_sent"]
+        if date.fromisoformat(marker.split("|")[1]) > cutoff.date()
+    ]
 
 
 # ------------------------------------------------------------ date parsing
