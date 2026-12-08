@@ -13,7 +13,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY bot.py deadlines.py ctf.py exams.json ./
+COPY bot.py deadlines.py ctf.py hangout.py exams.json ./
 
 RUN groupadd --gid ${APP_GID} bot \
  && useradd --uid ${APP_UID} --gid ${APP_GID} --no-create-home --shell /usr/sbin/nologin bot \
