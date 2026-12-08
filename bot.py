@@ -2,11 +2,13 @@
 
 Reads deadlines from a Moodle calendar link, posts a reminder in Discord
 before each one is due, and lets people add their own with /deadline add.
-Also knows the exam timetable (EXAMS below) and rates how cooked everyone is.
+Also reads the exam timetable and rates how cooked everyone is.
 """
 
 from __future__ import annotations
 
+import hashlib
+import io
 import logging
 import os
 import random
@@ -21,8 +23,9 @@ from discord import app_commands
 from discord.ext import tasks
 from dotenv import load_dotenv
 
-from deadlines import (Deadline, Store, due_reminders, find_moved,
-                       parse_due, parse_moodle_ical, prune)
+from deadlines import (Deadline, Store, deadlines_to_ical, due_reminders,
+                       find_moved, load_exams, parse_due, parse_moodle_ical,
+                       personal_reminders_due, prune)
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO,
@@ -36,45 +39,37 @@ REMINDER_DAYS = [int(x) for x in os.environ.get("REMINDER_DAYS", "7").split(",")
 CHECK_HOURS = float(os.environ.get("CHECK_INTERVAL_HOURS", "3"))
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "Europe/Dublin"))
 STORE = Store(Path(os.environ.get("DATA_FILE", "data.json")))
+EXAMS = load_exams(Path(os.environ.get("EXAMS_FILE", "exams.json")))
 
 LIST_LIMIT = 15
 EMBED_LIMIT = 4000  # Discord caps embed descriptions at 4096 characters
 
 # ------------------------------------------------------------ exam timetable
-# Edit this list and push to update. (name, module code, start, end, room)
-EXAMS = [
-    ("Applied Cryptography", "CRYP 08004", "2026-12-07 14:00", "16:30",
-     "Moylish 09C01-09C02"),
-    ("Server Admin: Applications", "HNET 08006", "2026-12-08 14:00", "16:00",
-     "Moylish 08A501-08A505"),
-    ("IT Governance & Management", "COSM 08004", "2026-12-10 09:30", "12:00",
-     "Moylish 09C01-09C02"),
-    ("Digital Forensics", "COMP 08083", "2026-12-11 14:00", "16:00",
-     "Moylish Sports Hall"),
-    ("Secure Public Cloud Services", "SNET 08008", "2026-12-14 09:30", "11:30",
-     "Moylish 08A108-08A109"),
-]
 EXAM_REMINDER_DAYS = [14, 7, 1]
 GOOD_LUCK_AT = time(8, 0)       # exam-morning message
 WEEKLY_REPORT_AT = time(9, 0)   # Monday cooked report
+DIGEST_AT = time(8, 0)
 
 
 def exam_deadlines() -> list[Deadline]:
     out = []
-    for name, code, start, end, room in EXAMS:
-        due = datetime.strptime(start, "%Y-%m-%d %H:%M").replace(tzinfo=TZ)
-        out.append(Deadline(f"exam:{code}", f"🎓 EXAM: {name}", due,
-                            f"{room} · ends {end}", "exam"))
+    for exam in EXAMS:
+        due = datetime.strptime(exam["start"], "%Y-%m-%d %H:%M").replace(tzinfo=TZ)
+        out.append(Deadline(
+            f"exam:{exam['code']}", f"🎓 EXAM: {exam['name']}", due,
+            f"{exam['room']} · ends {exam['end']}", "exam"))
     return out
 
 
 def exam_windows() -> list[tuple[str, str, datetime, datetime]]:
     """(name, code, start, end) for each exam."""
     out = []
-    for name, code, start, end, room in EXAMS:
-        s = datetime.strptime(start, "%Y-%m-%d %H:%M").replace(tzinfo=TZ)
-        h, m = (int(x) for x in end.split(":"))
-        out.append((name, code, s, s.replace(hour=h, minute=m)))
+    for exam in EXAMS:
+        start = datetime.strptime(exam["start"], "%Y-%m-%d %H:%M").replace(tzinfo=TZ)
+        hour, minute = (int(value) for value in exam["end"].split(":"))
+        out.append((
+            exam["name"], exam["code"], start,
+            start.replace(hour=hour, minute=minute)))
     return out
 
 
@@ -95,7 +90,7 @@ class DeadlineBot(discord.Client):
         self.tree.add_command(exams_cmd)
         self.tree.add_command(excuse_cmd)
         self.tree.add_command(freedom_cmd)
-        self.add_dynamic_items(PollButton)  # buttons keep working after restarts
+        self.add_dynamic_items(DeadlineAction, PollButton)
         synced = await self.tree.sync()
         log.info("%d commands synced", len(synced))
         check_loop.start()
@@ -107,6 +102,68 @@ tree = client.tree
 moodle_cache: list[Deadline] = []
 last_fetch: datetime | None = None
 last_error: str | None = None
+
+
+def deadline_key(deadline: Deadline) -> str:
+    return hashlib.sha256(deadline.uid.encode()).hexdigest()[:24]
+
+
+class DeadlineAction(discord.ui.DynamicItem[discord.ui.Button],
+                     template=r"deadline:(done|snooze):([0-9a-f]{24})(?::([13]))?"):
+    def __init__(self, action: str, key: str, days: int | None = None):
+        self.action = action
+        self.key = key
+        self.days = days
+        if action == "done":
+            label, style, custom_id = "Done", discord.ButtonStyle.success, f"deadline:done:{key}"
+        else:
+            label = f"Snooze {days}d"
+            style = discord.ButtonStyle.secondary
+            custom_id = f"deadline:snooze:{key}:{days}"
+        super().__init__(discord.ui.Button(label=label, style=style, custom_id=custom_id))
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction,
+                             item: discord.ui.Button,
+                             match: re.Match[str]) -> "DeadlineAction":
+        days = int(match.group(3)) if match.group(3) else None
+        return cls(match.group(1), match.group(2), days)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        deadline = next(
+            (item for item in all_deadlines() if deadline_key(item) == self.key),
+            None)
+        if deadline is None:
+            await interaction.response.send_message(
+                "That deadline is no longer available.", ephemeral=True)
+            return
+        if self.action == "done":
+            STORE.mark_completed(interaction.user.id, deadline.uid)
+            await interaction.response.send_message(
+                f"✅ Marked **{deadline.title}** done for you.", ephemeral=True)
+            return
+        if deadline.due <= datetime.now(TZ):
+            await interaction.response.send_message(
+                "That deadline has already passed.", ephemeral=True)
+            return
+        if STORE.completed(interaction.user.id, deadline.uid):
+            await interaction.response.send_message(
+                "You already marked that deadline done.", ephemeral=True)
+            return
+        until = datetime.now(TZ) + timedelta(days=self.days or 1)
+        STORE.snooze(interaction.user.id, deadline.uid, until)
+        await interaction.response.send_message(
+            f"⏰ Snoozed **{deadline.title}** until <t:{int(until.timestamp())}:F>.",
+            ephemeral=True)
+
+
+def deadline_view(deadline: Deadline) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    key = deadline_key(deadline)
+    view.add_item(DeadlineAction("done", key))
+    view.add_item(DeadlineAction("snooze", key, 1))
+    view.add_item(DeadlineAction("snooze", key, 3))
+    return view
 
 
 # ------------------------------------------------------------------ helpers
@@ -292,6 +349,17 @@ def _mark(key: str) -> bool:
     return True
 
 
+def due_digest_users(now: datetime) -> list[int]:
+    if now.time() < DIGEST_AT:
+        return []
+    sent = set(STORE.data["digest_sent"])
+    return [
+        int(user_id) for user_id, settings in STORE.data["users"].items()
+        if settings.get("digest")
+        and f"{user_id}|{now.date().isoformat()}" not in sent
+    ]
+
+
 async def run_check() -> None:
     now = datetime.now(TZ)
     if last_fetch is None or now - last_fetch >= timedelta(hours=CHECK_HOURS):
@@ -333,36 +401,75 @@ async def run_check() -> None:
         stamp = datetime.combine(now.date(), WEEKLY_REPORT_AT, tzinfo=TZ)
         weekly = _mark(f"weekly-cooked|{stamp.isoformat()}|report")
 
+    personal = personal_reminders_due(deadlines, STORE, now)
+    digest_users = due_digest_users(now)
     prune(STORE, now)
     STORE.save()  # also the heartbeat the Docker healthcheck watches
 
-    if not (moved or reminders or luck or weekly or announce or polls or freedom):
+    public = moved or reminders or luck or weekly or announce or polls or freedom
+    if not (public or personal or digest_users):
         return
-    ch = await get_channel()
-    if ch is None:
-        return
-    for d, old in moved:
-        await ch.send(embed=discord.Embed(
-            title="📅 Deadline moved",
-            description=f"{describe(d)}\nWas: <t:{int(old.timestamp())}:F>",
-            colour=discord.Colour.blue()))
-    if announce:
-        await ch.send(embed=exams_embed(now, "🎓 Exams are coming! Here's the timetable"))
-    for d, days in reminders:
-        await ch.send(embed=reminder_embed(d, days))
-    for d in luck:
-        await ch.send(embed=discord.Embed(
-            title="🍀 Good luck today!",
-            description=(f"{describe(d)}\n\nBring your **student card**, a pen, "
-                         "and get there 15 minutes early. You've got this 💪"),
-            colour=discord.Colour.green()))
-    if weekly:
-        await ch.send(embed=cooked_embed(now, "📊 Monday cooked report"))
-    for name, code, end in polls:
-        key = code.replace(" ", "")
-        await ch.send(embed=poll_embed(key, name), view=poll_view(key))
-    if freedom:
-        await ch.send(embed=freedom_embed(now))
+    if public:
+        ch = await get_channel()
+        if ch is None:
+            log.error("Skipped public deadline notifications; channel unavailable")
+        else:
+            for d, old in moved:
+                await ch.send(embed=discord.Embed(
+                    title="📅 Deadline moved",
+                    description=f"{describe(d)}\nWas: <t:{int(old.timestamp())}:F>",
+                    colour=discord.Colour.blue()))
+            if announce:
+                await ch.send(embed=exams_embed(now, "🎓 Exams are coming! Here's the timetable"))
+            for d, days in reminders:
+                await ch.send(embed=reminder_embed(d, days), view=deadline_view(d))
+            for d in luck:
+                await ch.send(embed=discord.Embed(
+                    title="🍀 Good luck today!",
+                    description=(f"{describe(d)}\n\nBring your **student card**, a pen, "
+                                 "and get there 15 minutes early. You've got this 💪"),
+                    colour=discord.Colour.green()))
+            if weekly:
+                await ch.send(embed=cooked_embed(now, "📊 Monday cooked report"))
+            for name, code, end in polls:
+                key = code.replace(" ", "")
+                await ch.send(embed=poll_embed(key, name), view=poll_view(key))
+            if freedom:
+                await ch.send(embed=freedom_embed(now))
+
+    for user_id, deadline, markers, was_snoozed in personal:
+        try:
+            user = await client.fetch_user(user_id)
+            await user.send(embed=reminder_embed(deadline, 0),
+                            view=deadline_view(deadline))
+        except discord.DiscordException as e:
+            log.warning("Couldn't DM deadline reminder to user %s: %s", user_id, e)
+            continue
+        STORE.finish_personal_reminder(user_id, deadline.uid, markers, was_snoozed)
+
+    digest_cutoff = now + timedelta(days=7)
+    for user_id in digest_users:
+        items = [
+            d for d in sorted(deadlines, key=lambda item: item.due)
+            if now < d.due <= digest_cutoff and not STORE.completed(user_id, d.uid)
+        ]
+        description = "\n\n".join(describe(d) for d in items[:LIST_LIMIT])
+        if len(items) > LIST_LIMIT:
+            description += f"\n\n+{len(items) - LIST_LIMIT} more later"
+        if len(description) > EMBED_LIMIT:
+            description = description[:EMBED_LIMIT - 3].rsplit("\n", 1)[0] + "..."
+        embed = discord.Embed(
+            title="📅 Your next 7 days",
+            description=description or "Nothing due in the next 7 days. Enjoy it!",
+            colour=discord.Colour.blurple())
+        try:
+            user = await client.fetch_user(user_id)
+            await user.send(embed=embed)
+        except discord.DiscordException as e:
+            log.warning("Couldn't DM daily digest to user %s: %s", user_id, e)
+            continue
+        STORE.mark_digest_sent(user_id, now.date())
+    STORE.save()
 
 
 @tasks.loop(minutes=15)
@@ -387,6 +494,10 @@ async def before_loop() -> None:
 # ------------------------------------------------------------ slash commands
 
 deadline = app_commands.Group(name="deadline", description="College deadlines")
+alerts_group = app_commands.Group(name="alerts", description="Manage personal DM reminders")
+digest_group = app_commands.Group(name="digest", description="Manage your daily DM digest")
+deadline.add_command(alerts_group)
+deadline.add_command(digest_group)
 
 
 async def date_autocomplete(inter: discord.Interaction, current: str
@@ -466,6 +577,8 @@ async def add_cmd(inter: discord.Interaction,
 @app_commands.describe(private="Only show the list to you (default: no)")
 async def list_cmd(inter: discord.Interaction, private: bool = False) -> None:
     items = upcoming()
+    if private:
+        items = [d for d in items if not STORE.completed(inter.user.id, d.uid)]
     if not items:
         await inter.response.send_message("🎉 Nothing due. Enjoy it while it lasts.",
                                           ephemeral=private)
@@ -490,6 +603,121 @@ async def list_cmd(inter: discord.Interaction, private: bool = False) -> None:
     if footer:
         e.set_footer(text=" · ".join(footer))
     await inter.response.send_message(embed=e, ephemeral=private)
+
+
+async def send_filtered_deadlines(inter: discord.Interaction, cutoff: datetime,
+                                  label: str) -> None:
+    now = datetime.now(TZ)
+    items = [
+        d for d in upcoming()
+        if d.due <= cutoff
+        and not STORE.completed(inter.user.id, d.uid)
+    ]
+    if not items:
+        await inter.response.send_message(
+            f"🎉 Nothing due {label}.", ephemeral=True)
+        return
+    lines = []
+    for deadline in items[:LIST_LIMIT]:
+        line = describe(deadline)
+        if len("\n\n".join(lines + [line])) > EMBED_LIMIT:
+            break
+        lines.append(line)
+    if len(items) > len(lines):
+        more = f"+{len(items) - len(lines)} more later"
+        if len("\n\n".join(lines + [more])) <= EMBED_LIMIT:
+            lines.append(more)
+    embed = discord.Embed(
+        title=f"📅 Deadlines due {label}",
+        description="\n\n".join(lines),
+        colour=discord.Colour.blurple())
+    await inter.response.send_message(embed=embed, ephemeral=True)
+
+
+@deadline.command(name="today", description="Show deadlines due today")
+async def today_cmd(inter: discord.Interaction) -> None:
+    tomorrow = datetime.combine(
+        datetime.now(TZ).date() + timedelta(days=1), time.min, tzinfo=TZ)
+    await send_filtered_deadlines(inter, tomorrow, "today")
+
+
+@deadline.command(name="week", description="Show deadlines due in the next 7 days")
+async def week_cmd(inter: discord.Interaction) -> None:
+    await send_filtered_deadlines(
+        inter, datetime.now(TZ) + timedelta(days=7), "in the next 7 days")
+
+
+@deadline.command(name="export", description="Download your upcoming deadlines as an .ics calendar")
+async def export_cmd(inter: discord.Interaction) -> None:
+    items = [
+        d for d in upcoming()
+        if not STORE.completed(inter.user.id, d.uid)
+    ]
+    attachment = discord.File(
+        io.BytesIO(deadlines_to_ical(items)), filename="deadlines.ics")
+    await inter.response.send_message(
+        "Import this file into Google Calendar, Apple Calendar, or Outlook. "
+        "Run `/deadline export` again to get an updated copy.",
+        file=attachment, ephemeral=True)
+
+
+@alerts_group.command(name="enable", description="Turn on personal deadline DMs")
+@app_commands.describe(days="Reminder days before due, comma-separated (default: 7,1)")
+async def alerts_enable_cmd(inter: discord.Interaction, days: str = "7,1") -> None:
+    try:
+        values = [int(value.strip()) for value in days.split(",")]
+        if not values or any(value < 1 or value > 365 for value in values):
+            raise ValueError
+    except ValueError:
+        await inter.response.send_message(
+            "❌ Enter comma-separated days from 1 to 365, for example `7,1`.",
+            ephemeral=True)
+        return
+    STORE.set_user_alerts(inter.user.id, True, values)
+    await inter.response.send_message(
+        f"✅ Personal DMs enabled ({', '.join(map(str, sorted(set(values), reverse=True)))} "
+        "days before deadlines). Make sure you can receive DMs from this server.",
+        ephemeral=True)
+
+
+@alerts_group.command(name="disable", description="Turn off personal deadline DMs")
+async def alerts_disable_cmd(inter: discord.Interaction) -> None:
+    STORE.set_user_alerts(inter.user.id, False)
+    await inter.response.send_message("Personal deadline DMs are off.", ephemeral=True)
+
+
+@alerts_group.command(name="status", description="Show your personal deadline DM settings")
+async def alerts_status_cmd(inter: discord.Interaction) -> None:
+    settings = STORE.user_settings(inter.user.id)
+    days = ", ".join(map(str, settings.get("reminder_days", [7, 1])))
+    await inter.response.send_message(
+        f"Personal deadline DMs: **{'on' if settings.get('alerts') else 'off'}** "
+        f"(reminders: {days} days before).",
+        ephemeral=True)
+
+
+@digest_group.command(name="enable", description="Get a daily DM with your next 7 days")
+async def digest_enable_cmd(inter: discord.Interaction) -> None:
+    STORE.set_user_digest(inter.user.id, True)
+    await inter.response.send_message(
+        f"✅ Daily digest enabled. It arrives around {DIGEST_AT:%H:%M} "
+        f"{TZ.key} with deadlines due in the next 7 days.",
+        ephemeral=True)
+
+
+@digest_group.command(name="disable", description="Turn off your daily deadline digest")
+async def digest_disable_cmd(inter: discord.Interaction) -> None:
+    STORE.set_user_digest(inter.user.id, False)
+    await inter.response.send_message("Your daily digest is off.", ephemeral=True)
+
+
+@digest_group.command(name="status", description="Show your daily digest setting")
+async def digest_status_cmd(inter: discord.Interaction) -> None:
+    enabled = STORE.user_settings(inter.user.id).get("digest")
+    await inter.response.send_message(
+        f"Daily digest: **{'on' if enabled else 'off'}** "
+        f"(around {DIGEST_AT:%H:%M} {TZ.key}).",
+        ephemeral=True)
 
 
 @deadline.command(name="remove", description="Remove a deadline you added")
@@ -540,6 +768,10 @@ async def help_cmd(inter: discord.Interaction) -> None:
         "**/deadline list** – what's coming up (`private: True` shows only you)\n"
         "**/deadline add** – add something that isn't on Moodle. Pick the date "
         "from the suggestions, or type `12/12`, `tomorrow`, `fri`…\n"
+        "**/deadline today** or **/deadline week** – private quick filters\n"
+        "**/deadline alerts enable|disable|status** – personal reminder DMs\n"
+        "**/deadline digest enable|disable|status** – daily 7-day summary DM\n"
+        "**/deadline export** – download an up-to-date `.ics` calendar file\n"
         "**/deadline remove** – remove one you added (pick it from the list)\n"
         "**/deadline refresh** – check Moodle now\n"
         "**/exams** – exam timetable with countdowns\n"
@@ -558,11 +790,12 @@ def exams_embed(now: datetime | None = None,
                 title: str = "🎓 Exam timetable") -> discord.Embed:
     now = now or datetime.now(TZ)
     lines = []
-    for (name, code, start, end, room), d in zip(EXAMS, exam_deadlines()):
+    for exam, d in zip(EXAMS, exam_deadlines()):
         if d.due < now - timedelta(hours=3):
-            lines.append(f"~~{name}~~ ✅")
+            lines.append(f"~~{exam['name']}~~ ✅")
             continue
-        lines.append(f"**{name}** · {code}\n<t:{d.unix}:F> – {end} · {room}\n"
+        lines.append(f"**{exam['name']}** · {exam['code']}\n"
+                     f"<t:{d.unix}:F> – {exam['end']} · {exam['room']}\n"
                      f"Starts <t:{d.unix}:R>")
     e = discord.Embed(title=title, description="\n\n".join(lines),
                       colour=discord.Colour.purple())
@@ -614,8 +847,10 @@ class PollButton(discord.ui.DynamicItem[discord.ui.Button],
         STORE.data.setdefault("polls", {}).setdefault(self.key, {})[
             str(inter.user.id)] = self.choice
         STORE.save()
-        name = next((n for n, c, *_ in EXAMS if c.replace(" ", "") == self.key),
-                    self.key)
+        name = next(
+            (exam["name"] for exam in EXAMS
+             if exam["code"].replace(" ", "") == self.key),
+            self.key)
         await inter.response.edit_message(embed=poll_embed(self.key, name))
 
 

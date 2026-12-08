@@ -1,0 +1,37 @@
+[
+  {
+    "name": "Applied Cryptography",
+    "code": "CRYP 08004",
+    "start": "2026-12-07 14:00",
+    "end": "16:30",
+    "room": "Moylish 09C01-09C02"
+  },
+  {
+    "name": "Server Admin: Applications",
+    "code": "HNET 08006",
+    "start": "2026-12-08 14:00",
+    "end": "16:00",
+    "room": "Moylish 08A501-08A505"
+  },
+  {
+    "name": "IT Governance & Management",
+    "code": "COSM 08004",
+    "start": "2026-12-10 09:30",
+    "end": "12:00",
+    "room": "Moylish 09C01-09C02"
+  },
+  {
+    "name": "Digital Forensics",
+    "code": "COMP 08083",
+    "start": "2026-12-11 14:00",
+    "end": "16:00",
+    "room": "Moylish Sports Hall"
+  },
+  {
+    "name": "Secure Public Cloud Services",
+    "code": "SNET 08008",
+    "start": "2026-12-14 09:30",
+    "end": "11:30",
+    "room": "Moylish 08A108-08A109"
+  }
+]
