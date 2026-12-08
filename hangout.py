@@ -17,6 +17,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
+from urllib.parse import quote_plus
 
 import discord
 from discord import app_commands
@@ -164,9 +166,21 @@ def pick(pool: list[dict], kind: str | None = None, tag: str | None = None,
     return random.sample(choices, min(n, len(choices)))
 
 
+def maps_url(s: dict) -> str:
+    q = re.sub(r"\s*\(.*?\)", "", s["name"]).replace("🚜", "").strip()
+    if "limerick" not in q.lower():
+        q += ", Co. Limerick" if s.get("egg") else ", Limerick"
+    return "https://www.google.com/maps/search/?api=1&query=" + quote_plus(q)
+
+
+def link(s: dict) -> str:
+    # <...> stops Discord showing a big preview card for the link
+    return f"[**{s['name']}**](<{maps_url(s)}>)"
+
+
 def label(s: dict, tags: bool = True) -> str:
     emoji = KINDS.get(s["kind"], ("📍",))[0]
-    out = f"{emoji} **{s['name']}**"
+    out = f"{emoji} {link(s)}"
     if tags and s["tags"]:
         out += f"  ({' · '.join(s['tags'])})"
     if s["kind"] == "cafe":
@@ -180,7 +194,7 @@ def driver_ping(store) -> str:
 
 
 def pallasgreen_msg(store, who: discord.abc.User) -> str:
-    return (f"🚜 **Pallasgreen.** The bot has spoken.\n"
+    return (f"🚜 {link(PALLASGREEN)}. The bot has spoken.\n"
             f"{driver_ping(store)} start the car, you're driving {who.mention} home 🛣️")
 
 
@@ -304,7 +318,7 @@ def setup(client: discord.Client, store) -> None:
                 winners = [i for i, c in enumerate(counts) if c == top]
                 win = options[random.choice(winners)]
                 tie = " (tie, so I picked 🎲)" if len(winners) > 1 else ""
-                result = f"🏆 **{win['name']}** wins with {top} vote{'s' * (top != 1)}{tie}!"
+                result = f"🏆 {link(win)} wins with {top} vote{'s' * (top != 1)}{tie}!"
                 if win.get("egg"):
                     result += (f"\n{driver_ping(store)} the people have spoken. "
                                f"Start the car, you're driving {inter.user.mention} to Pallasgreen 🚜")
