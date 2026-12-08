@@ -1,10 +1,12 @@
-"""Where are we going? Food and hangout picker.
+"""Where are we going? Food, cafe and hangout picker.
 
-/eat        pick a random food place (with a reroll button)
+/eat        pick a random food place (reroll button)
+/coffee     pick a random cafe (Brandon approved)
 /hangout    3 random options, people vote with buttons, winner announced
 /addspot    add a place to the list
 /spots      show the list
 /removespot remove a place (whoever added it, or admins)
+/setdriver  pick who gets pinged when Pallasgreen comes up (admins)
 
 Places live in the bot's data file under "spots", so the list grows over time.
 Hooked into bot.py with:  import hangout  /  hangout.setup(client, STORE)
@@ -21,33 +23,136 @@ from discord import app_commands
 
 log = logging.getLogger("deadline-bot.hangout")
 
-TAGS = ["cheap", "late", "campus", "town", "drinks", "games", "shopping"]
+# Bump this when DEFAULT_SPOTS changes: the built-in places get replaced,
+# places people added with /addspot are kept.
+SPOTS_VERSION = 2
 
-# Starting list. Anyone can add more with /addspot.
+# kind, name, tags   (list pulled from Google Maps around Limerick, Dec 2026)
 DEFAULT_SPOTS = [
-    # the usual
-    {"name": "Coqbull", "kind": "food", "tags": ["town"]},
-    {"name": "Jetland", "kind": "activity", "tags": ["campus", "shopping"]},
-    {"name": "Parkway + Harvey Norman", "kind": "activity", "tags": ["shopping"]},
-    {"name": "The Crescent", "kind": "activity", "tags": ["shopping"]},
-    # extras
-    {"name": "Student Corner (Harriston)", "kind": "food", "tags": ["cheap", "late", "campus"]},
-    {"name": "Top Pizza Kebab & Fried Chicken", "kind": "food", "tags": ["cheap", "late", "town"]},
-    {"name": "Cinema Café (Stix)", "kind": "food", "tags": ["cheap", "town"]},
-    {"name": "Funworld (bowling, pool, arcade)", "kind": "activity", "tags": ["campus", "games"]},
-    {"name": "Level Up Arcade Bar", "kind": "activity", "tags": ["town", "drinks", "games"]},
-    {"name": "Arena 5 (glow golf, bowling)", "kind": "activity", "tags": ["games"]},
+    ("food", "Coqbull", "town"),
+    ("activity", "Jetland Shopping Centre", "campus shopping"),
+    ("activity", "Parkway Shopping Centre + Harvey Norman", "parkway shopping"),
+    ("activity", "Crescent Shopping Centre", "crescent shopping"),
+    ("food", "McDonald's Ennis Rd", "campus cheap late"),
+    ("food", "McDonald's Crescent", "crescent cheap late"),
+    ("food", "McDonald's Castletroy", "castletroy cheap late"),
+    ("food", "KFC Ennis Rd", "campus cheap chicken"),
+    ("food", "KFC Crescent", "crescent cheap chicken"),
+    ("food", "KFC Childers Rd", "parkway cheap chicken"),
+    ("food", "Burger King Coonagh", "campus cheap"),
+    ("food", "Burger King O'Connell St", "town cheap"),
+    ("food", "Supermac's & Papa John's O'Connell St", "town cheap late"),
+    ("food", "Volcano Wings", "town chicken"),
+    ("food", "Chicken Hut", "town cheap chicken"),
+    ("food", "Chippy Chicken", "town cheap chicken"),
+    ("food", "Boojum", "town cheap"),
+    ("food", "Hangrys", "town"),
+    ("food", "Vincenzo's Grill House", "town"),
+    ("food", "West Lake Asian Street Food", "town"),
+    ("food", "Lava Restaurant", "town"),
+    ("food", "The Horse and Hound Bar", "town drinks"),
+    ("food", "Student Corner (Harriston)", "campus cheap late"),
+    ("food", "Cinema Café (Stix)", "town cheap"),
+    ("food", "Bon Appétit", "town"),
+    ("food", "ZAYN'z", "town"),
+    ("food", "Sushi Tacori & Eyda Matcha Lab", "town"),
+    ("food", "Gusto d'Italia", "town"),
+    ("food", "TOKYO", "town"),
+    ("food", "Babylon", "town"),
+    ("food", "New Wokking Caherdavin", "campus"),
+    ("food", "Shamrock Chinese Restaurant", "campus"),
+    ("food", "The Hungry Lyons Ennis Rd", "campus"),
+    ("food", "Happy Dough Lucky Ennis Rd", "campus pizza"),
+    ("food", "PIZZA Guys", "campus pizza"),
+    ("food", "Top Pizza Kebab & Fried Chicken", "town cheap late pizza"),
+    ("food", "Hello Pizza", "town late pizza"),
+    ("food", "Just Pizza and Kebab", "town late pizza"),
+    ("food", "Sizzlers Pizza House", "town late pizza"),
+    ("food", "Prime Pizza and Kebab", "town late pizza"),
+    ("food", "King's Pizza", "campus late pizza"),
+    ("food", "Pizza Bites", "late pizza"),
+    ("food", "Good Food Outlet", "parkway cheap"),
+    ("food", "The Paddocks (UL)", "castletroy cheap"),
+    ("food", "Eden Restaurant (UL)", "castletroy cheap"),
+    ("cafe", "Starbucks O'Connell St", "town"),
+    ("cafe", "Starbucks Limerick Station", "town"),
+    ("cafe", "Starbucks UL", "castletroy"),
+    ("cafe", "Starbucks Castletroy", "castletroy"),
+    ("cafe", "Starbucks Parkway", "parkway"),
+    ("cafe", "Sodalicious (city)", "town sweet"),
+    ("cafe", "Sodalicious Castletroy", "castletroy sweet"),
+    ("cafe", "Rift Coffee", "town"),
+    ("cafe", "The Buttery, Bedford Row", "town"),
+    ("cafe", "Fika Coffee", "town"),
+    ("cafe", "Hook & Ladder Sarsfield St", "town"),
+    ("cafe", "Hook & Ladder Castletroy", "castletroy"),
+    ("cafe", "Story Café", "town"),
+    ("cafe", "Café Rosé", "town"),
+    ("cafe", "Wildberry Cafe", "town"),
+    ("cafe", "Aroma Coffee House", "town"),
+    ("cafe", "MIA Café", "town"),
+    ("cafe", "ARISE Speciality Coffee", "town"),
+    ("cafe", "Best Boy Coffee", "campus"),
+    ("cafe", "Chill The Beans Castletroy", "castletroy"),
+    ("cafe", "No13 The Factory", "castletroy"),
+    ("cafe", "Nana's Tea", "town sweet"),
+    ("cafe", "Chatime Crescent", "crescent sweet"),
+    ("activity", "Funworld (bowling, pool, arcade)", "campus games"),
+    ("activity", "Vue Cinema", "campus"),
+    ("activity", "Level Up Arcade Bar", "town games drinks"),
+    ("activity", "Arena 5 (glow golf, bowling)", "games"),
+    ("activity", "Jurassic Par Mini-Golf", "games"),
+    ("activity", "Jumplanes Trampolines", "games"),
+    ("activity", "Escape Limerick (escape rooms)", "town games"),
+    ("activity", "King John's Castle", "town outdoors"),
+    ("activity", "Medieval Quarter walk", "town outdoors"),
+    ("activity", "People's Park", "town outdoors cheap"),
+    ("activity", "Arthur's Quay Park", "town outdoors cheap"),
+    ("activity", "Arthur's Quay Shopping Centre", "town shopping"),
+    ("activity", "Limerick One Shopping Park", "parkway shopping"),
+    ("activity", "Castletroy Town Centre", "castletroy shopping"),
+    ("activity", "Ennis Road Retail Centre", "campus shopping"),
+    ("shop", "Lidl Ennis Rd", "campus groceries cheap"),
+    ("shop", "Lidl Dock Rd", "groceries cheap"),
+    ("shop", "Lidl Roxboro", "groceries cheap"),
+    ("shop", "ALDI City Centre", "town groceries cheap"),
+    ("shop", "ALDI Dooradoyle", "crescent groceries cheap"),
+    ("shop", "ALDI Roxboro", "groceries cheap"),
+    ("shop", "Tesco Arthur's Quay", "town groceries"),
+    ("shop", "Tesco Watch House Cross", "groceries"),
+    ("shop", "Tesco Roxboro", "groceries"),
+    ("shop", "Dunnes Stores Jetland", "campus groceries"),
+    ("shop", "Penneys O'Connell St", "town shopping cheap"),
+    ("shop", "Penneys Crescent", "crescent shopping cheap"),
+    ("shop", "JD Sports Crescent", "crescent shopping"),
+    ("shop", "Smyths Toys Ennis Rd", "campus games"),
+    ("shop", "Smyths Toys Parkway", "parkway games"),
+    ("shop", "The Gathering (board games)", "town games"),
+    ("shop", "The Trading Post (cards & collectibles)", "town games"),
 ]
 
-KIND_EMOJI = {"food": "🍔", "activity": "📍"}
+TAGS = sorted({t for _, _, tags in DEFAULT_SPOTS for t in tags.split()})
+KINDS = {"food": ("🍔", "Food"), "cafe": ("☕", "Cafés"),
+         "activity": ("🎳", "Things to do"), "shop": ("🛒", "Shops")}
 NUMBERS = ["1️⃣", "2️⃣", "3️⃣"]
+BRANDON = "Brandon will love this ☕"
+
+# Easter egg
+PALLASGREEN_CHANCE = 0.08
+PALLASGREEN = {"name": "Pallasgreen 🚜", "kind": "activity", "tags": ["far"], "egg": True}
 
 
 def spots(store) -> list[dict]:
-    if "spots" not in store.data:
-        store.data["spots"] = [dict(s, added_by=None) for s in DEFAULT_SPOTS]
+    d = store.data
+    if d.get("spots_version", 0) < SPOTS_VERSION:
+        mine = [s for s in d.get("spots", []) if s.get("added_by")]
+        built_in = [{"name": n, "kind": k, "tags": t.split(), "added_by": None}
+                    for k, n, t in DEFAULT_SPOTS]
+        names = {s["name"].lower() for s in built_in}
+        d["spots"] = built_in + [s for s in mine if s["name"].lower() not in names]
+        d["spots_version"] = SPOTS_VERSION
         store.save()
-    return store.data["spots"]
+    return d["spots"]
 
 
 def pick(pool: list[dict], kind: str | None = None, tag: str | None = None,
@@ -59,24 +164,42 @@ def pick(pool: list[dict], kind: str | None = None, tag: str | None = None,
     return random.sample(choices, min(n, len(choices)))
 
 
-def label(s: dict) -> str:
-    tags = " · ".join(s["tags"])
-    return f"{KIND_EMOJI.get(s['kind'], '📍')} **{s['name']}**" + (f"  ({tags})" if tags else "")
+def label(s: dict, tags: bool = True) -> str:
+    emoji = KINDS.get(s["kind"], ("📍",))[0]
+    out = f"{emoji} **{s['name']}**"
+    if tags and s["tags"]:
+        out += f"  ({' · '.join(s['tags'])})"
+    if s["kind"] == "cafe":
+        out += f"\n-# {BRANDON}"
+    return out
 
 
-TAG_CHOICES = [app_commands.Choice(name=t, value=t) for t in TAGS]
-KIND_CHOICES = [app_commands.Choice(name="food", value="food"),
-                app_commands.Choice(name="activity", value="activity")]
+def driver_ping(store) -> str:
+    uid = store.data.get("pallasgreen_driver")
+    return f"<@{uid}>" if uid else "**Adam**"
+
+
+def pallasgreen_msg(store, who: discord.abc.User) -> str:
+    return (f"🚜 **Pallasgreen.** The bot has spoken.\n"
+            f"{driver_ping(store)} start the car, you're driving {who.mention} home 🛣️")
+
+
+TAG_CHOICES = [app_commands.Choice(name=t, value=t) for t in TAGS][:25]
+KIND_CHOICES = [app_commands.Choice(name=v[1], value=k) for k, v in KINDS.items()]
 
 
 class Reroll(discord.ui.View):
-    def __init__(self, store, tag: str | None, current: str):
+    def __init__(self, store, kind: str, tag: str | None, current: str):
         super().__init__(timeout=300)
-        self.store, self.tag, self.current = store, tag, current
+        self.store, self.kind, self.tag, self.current = store, kind, tag, current
 
     @discord.ui.button(label="Nah, reroll", emoji="🎲", style=discord.ButtonStyle.secondary)
     async def reroll(self, inter: discord.Interaction, _button: discord.ui.Button) -> None:
-        got = pick(spots(self.store), "food", self.tag, exclude=self.current)
+        if random.random() < PALLASGREEN_CHANCE / 2:
+            await inter.response.edit_message(content=pallasgreen_msg(self.store, inter.user),
+                                              view=None)
+            return
+        got = pick(spots(self.store), self.kind, self.tag, exclude=self.current)
         if not got:
             await inter.response.send_message("That's the only option, you're going there 😤",
                                               ephemeral=True)
@@ -115,24 +238,37 @@ class Vote(discord.ui.View):
 
 
 def setup(client: discord.Client, store) -> None:
-    spots(store)  # seed the list on first run
+    spots(store)  # seed / upgrade the list on start
+
+    async def random_pick(inter: discord.Interaction, kind: str, tag: str | None,
+                          intro: str) -> None:
+        if random.random() < PALLASGREEN_CHANCE:
+            await inter.response.send_message(pallasgreen_msg(store, inter.user))
+            return
+        got = pick(spots(store), kind, tag)
+        if not got:
+            await inter.response.send_message(
+                f"Nothing tagged **{tag}** yet. Add one with /addspot", ephemeral=True)
+            return
+        await inter.response.send_message(f"{intro} {label(got[0])}",
+                                          view=Reroll(store, kind, tag, got[0]["name"]))
 
     @app_commands.command(name="eat", description="Can't decide where to eat? I'll pick 🍔")
-    @app_commands.describe(tag="Only pick places with this tag")
+    @app_commands.describe(tag="Only pick places with this tag (area, cheap, late...)")
     @app_commands.choices(tag=TAG_CHOICES)
     async def eat_cmd(inter: discord.Interaction,
                       tag: app_commands.Choice[str] | None = None) -> None:
-        t = tag.value if tag else None
-        got = pick(spots(store), "food", t)
-        if not got:
-            await inter.response.send_message(
-                f"No food places tagged **{t}** yet. Add one with /addspot", ephemeral=True)
-            return
-        await inter.response.send_message(f"🍔 You're going to {label(got[0])}",
-                                          view=Reroll(store, t, got[0]["name"]))
+        await random_pick(inter, "food", tag.value if tag else None, "🍔 You're going to")
+
+    @app_commands.command(name="coffee", description="Pick a café for you ☕")
+    @app_commands.describe(tag="Only pick cafés with this tag (area...)")
+    @app_commands.choices(tag=TAG_CHOICES)
+    async def coffee_cmd(inter: discord.Interaction,
+                         tag: app_commands.Choice[str] | None = None) -> None:
+        await random_pick(inter, "cafe", tag.value if tag else None, "☕ Coffee at")
 
     @app_commands.command(name="hangout", description="Vote between 3 random places 🗳️")
-    @app_commands.describe(kind="Food, activity, or leave empty for both",
+    @app_commands.describe(kind="Food, cafés, things to do or shops (empty = anything)",
                            tag="Only places with this tag",
                            minutes="How long the vote stays open (default 10)")
     @app_commands.choices(kind=KIND_CHOICES, tag=TAG_CHOICES)
@@ -145,8 +281,10 @@ def setup(client: discord.Client, store) -> None:
             await inter.response.send_message(
                 "Not enough places match that to vote on. Add more with /addspot", ephemeral=True)
             return
+        if len(options) == 3 and random.random() < PALLASGREEN_CHANCE * 2:
+            options[random.randrange(3)] = PALLASGREEN
         view = Vote(options, minutes)
-        lines = "\n".join(f"{NUMBERS[i]} {label(s)}" for i, s in enumerate(options))
+        lines = "\n".join(f"{NUMBERS[i]} {label(s, tags=False)}" for i, s in enumerate(options))
         await inter.response.send_message(
             f"🗳️ **Where are we going?** ({inter.user.display_name} asked)\n{lines}\n"
             f"-# Vote with the buttons · closes in {minutes} min", view=view)
@@ -158,14 +296,20 @@ def setup(client: discord.Client, store) -> None:
             counts = view.counts()
             for item in view.children:
                 item.disabled = True
+            win = None
             if not any(counts):
                 result = "Nobody voted 💀 Guess you're staying in."
             else:
                 top = max(counts)
                 winners = [i for i, c in enumerate(counts) if c == top]
-                w = random.choice(winners)
+                win = options[random.choice(winners)]
                 tie = " (tie, so I picked 🎲)" if len(winners) > 1 else ""
-                result = f"🏆 **{options[w]['name']}** wins with {top} vote{'s' * (top != 1)}{tie}!"
+                result = f"🏆 **{win['name']}** wins with {top} vote{'s' * (top != 1)}{tie}!"
+                if win.get("egg"):
+                    result += (f"\n{driver_ping(store)} the people have spoken. "
+                               f"Start the car, you're driving {inter.user.mention} to Pallasgreen 🚜")
+                elif win["kind"] == "cafe":
+                    result += f"\n-# {BRANDON}"
             tally = "\n".join(f"{NUMBERS[i]} {s['name']}: {counts[i]}"
                               for i, s in enumerate(options))
             try:
@@ -176,9 +320,9 @@ def setup(client: discord.Client, store) -> None:
 
         asyncio.create_task(close())
 
-    @app_commands.command(name="addspot", description="Add a place to the /eat and /hangout list")
-    @app_commands.describe(name="Name of the place", kind="Food or activity",
-                           tags="Optional tags, comma separated: " + ", ".join(TAGS))
+    @app_commands.command(name="addspot", description="Add a place to the list")
+    @app_commands.describe(name="Name of the place", kind="What kind of place",
+                           tags="Optional tags, comma separated, e.g. town, cheap, late")
     @app_commands.choices(kind=KIND_CHOICES)
     async def addspot_cmd(inter: discord.Interaction, name: str,
                           kind: app_commands.Choice[str], tags: str = "") -> None:
@@ -193,20 +337,51 @@ def setup(client: discord.Client, store) -> None:
         store.save()
         await inter.response.send_message(f"✅ Added {label(pool[-1])}")
 
-    @app_commands.command(name="spots", description="Show every place on the list")
-    async def spots_cmd(inter: discord.Interaction) -> None:
+    @app_commands.command(name="spots", description="Show the places on the list")
+    @app_commands.describe(kind="Only show one kind")
+    @app_commands.choices(kind=KIND_CHOICES)
+    async def spots_cmd(inter: discord.Interaction,
+                        kind: app_commands.Choice[str] | None = None) -> None:
         pool = spots(store)
-        food = "\n".join(label(s) for s in pool if s["kind"] == "food") or "None yet"
-        act = "\n".join(label(s) for s in pool if s["kind"] == "activity") or "None yet"
-        e = discord.Embed(title="📍 Our spots", colour=discord.Colour.orange())
-        e.add_field(name="🍔 Food", value=food[:1024], inline=False)
-        e.add_field(name="🎳 Things to do", value=act[:1024], inline=False)
-        e.set_footer(text="/addspot to add · /eat to pick · /hangout to vote")
-        await inter.response.send_message(embed=e)
+        kinds = [kind.value] if kind else list(KINDS)
+        embeds, e, size = [], None, 0
+        for k in kinds:
+            names = [s["name"] for s in pool if s["kind"] == k]
+            if not names:
+                continue
+            emoji, title = KINDS[k]
+            chunks, cur = [], ""
+            for n in names:
+                line = f"• {n}\n"
+                if len(cur) + len(line) > 1000:
+                    chunks.append(cur)
+                    cur = ""
+                cur += line
+            chunks.append(cur)
+            for j, chunk in enumerate(chunks):
+                if e is None or size + len(chunk) > 5000 or len(e.fields) >= 20:
+                    e = discord.Embed(title="📍 Our spots" if not embeds else None,
+                                      colour=discord.Colour.orange())
+                    embeds.append(e)
+                    size = 0
+                name = f"{emoji} {title} ({len(names)})" if j == 0 else "​"
+                if k == "cafe" and j == 0:
+                    name += f" · {BRANDON}"
+                e.add_field(name=name, value=chunk, inline=True)
+                size += len(chunk) + len(name)
+        if not embeds:
+            await inter.response.send_message("Nothing on the list yet.", ephemeral=True)
+            return
+        embeds[-1].set_footer(text="/addspot to add · /eat /coffee to pick · /hangout to vote")
+        await inter.response.send_message(embeds=embeds[:10], ephemeral=True)
 
     async def spot_autocomplete(_inter: discord.Interaction, current: str):
         return [app_commands.Choice(name=s["name"], value=s["name"])
                 for s in spots(store) if current.lower() in s["name"].lower()][:25]
+
+    def is_admin(inter: discord.Interaction) -> bool:
+        perms = getattr(inter.user, "guild_permissions", None)
+        return bool(perms and (perms.manage_guild or perms.administrator))
 
     @app_commands.command(name="removespot", description="Remove a place from the list")
     @app_commands.describe(name="The place to remove")
@@ -217,9 +392,7 @@ def setup(client: discord.Client, store) -> None:
         if not s:
             await inter.response.send_message("Couldn't find that one.", ephemeral=True)
             return
-        perms = getattr(inter.user, "guild_permissions", None)
-        admin = bool(perms and (perms.manage_guild or perms.administrator))
-        if not admin and s.get("added_by") != inter.user.id:
+        if not is_admin(inter) and s.get("added_by") != inter.user.id:
             await inter.response.send_message("🔒 Only whoever added it (or an admin) can remove it.",
                                               ephemeral=True)
             return
@@ -227,5 +400,17 @@ def setup(client: discord.Client, store) -> None:
         store.save()
         await inter.response.send_message(f"🗑️ Removed **{name}**", ephemeral=True)
 
-    for cmd in (eat_cmd, hangout_cmd, addspot_cmd, spots_cmd, removespot_cmd):
+    @app_commands.command(name="setdriver", description="Who drives when the bot picks Pallasgreen 🚜 (admins)")
+    @app_commands.describe(driver="The designated driver")
+    async def setdriver_cmd(inter: discord.Interaction, driver: discord.User) -> None:
+        if not is_admin(inter):
+            await inter.response.send_message("🔒 Admins only.", ephemeral=True)
+            return
+        store.data["pallasgreen_driver"] = driver.id
+        store.save()
+        await inter.response.send_message(
+            f"🚜 {driver.mention} is now the official Pallasgreen driver. No refunds.")
+
+    for cmd in (eat_cmd, coffee_cmd, hangout_cmd, addspot_cmd, spots_cmd,
+                removespot_cmd, setdriver_cmd):
         client.tree.add_command(cmd)
