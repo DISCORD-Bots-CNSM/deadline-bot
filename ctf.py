@@ -388,18 +388,17 @@ def setup(client: discord.Client, store, tz: ZoneInfo) -> CTF:
         await inter.response.send_message(embed=ctf.leaderboard_embed())
 
     def is_admin(inter: discord.Interaction) -> bool:
-        # default_permissions only works on top-level commands, so check here
-        perms = getattr(inter.user, "guild_permissions", None)
-        return bool(perms and (perms.manage_guild or perms.administrator))
+        # server owner only (default_permissions does not work on subcommands)
+        return inter.guild is not None and inter.user.id == inter.guild.owner_id
 
-    @group.command(name="add", description="Queue a custom challenge for a date (admins)")
+    @group.command(name="add", description="Queue a custom challenge for a date (owner only)")
     @app_commands.describe(date="Date it runs, e.g. 12/12/2026", prompt="The puzzle text",
                            answer="The answer (no flag{} needed)", hint="A hint",
                            difficulty="1 easy · 2 medium · 3 hard")
     async def add_cmd(inter: discord.Interaction, date: str, prompt: str, answer: str,
                       hint: str, difficulty: app_commands.Range[int, 1, 3] = 2) -> None:
         if not is_admin(inter):
-            await inter.response.send_message("🔒 Admins only.", ephemeral=True)
+            await inter.response.send_message("🔒 Server owner only.", ephemeral=True)
             return
         try:
             day = datetime.strptime(date.strip(), "%d/%m/%Y").date()
@@ -413,10 +412,10 @@ def setup(client: discord.Client, store, tz: ZoneInfo) -> CTF:
         await inter.response.send_message(f"✅ Custom CTF queued for {day:%a %d %b}.",
                                           ephemeral=True)
 
-    @group.command(name="setchannel", description="Post the daily CTF in this channel (admins)")
+    @group.command(name="setchannel", description="Post the daily CTF in this channel (owner only)")
     async def setchannel_cmd(inter: discord.Interaction) -> None:
         if not is_admin(inter):
-            await inter.response.send_message("🔒 Admins only.", ephemeral=True)
+            await inter.response.send_message("🔒 Server owner only.", ephemeral=True)
             return
         ctf.d["channel"] = inter.channel_id
         ctf.store.save()
