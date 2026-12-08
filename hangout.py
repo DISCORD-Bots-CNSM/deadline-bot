@@ -5,8 +5,8 @@
 /hangout    3 random options, people vote with buttons, winner announced
 /addspot    add a place to the list
 /spots      show the list
-/removespot remove a place (whoever added it, or admins)
-/setdriver  pick who gets pinged when Pallasgreen comes up (admins)
+/removespot remove a place (whoever added it, or the server owner)
+/setdriver  pick who gets pinged when Pallasgreen comes up (owner only)
 
 Places live in the bot's data file under "spots", so the list grows over time.
 Hooked into bot.py with:  import hangout  /  hangout.setup(client, STORE)
@@ -394,8 +394,8 @@ def setup(client: discord.Client, store) -> None:
                 for s in spots(store) if current.lower() in s["name"].lower()][:25]
 
     def is_admin(inter: discord.Interaction) -> bool:
-        perms = getattr(inter.user, "guild_permissions", None)
-        return bool(perms and (perms.manage_guild or perms.administrator))
+        # server owner only
+        return inter.guild is not None and inter.user.id == inter.guild.owner_id
 
     @app_commands.command(name="removespot", description="Remove a place from the list")
     @app_commands.describe(name="The place to remove")
@@ -407,18 +407,18 @@ def setup(client: discord.Client, store) -> None:
             await inter.response.send_message("Couldn't find that one.", ephemeral=True)
             return
         if not is_admin(inter) and s.get("added_by") != inter.user.id:
-            await inter.response.send_message("🔒 Only whoever added it (or an admin) can remove it.",
+            await inter.response.send_message("🔒 Only whoever added it (or the server owner) can remove it.",
                                               ephemeral=True)
             return
         pool.remove(s)
         store.save()
         await inter.response.send_message(f"🗑️ Removed **{name}**", ephemeral=True)
 
-    @app_commands.command(name="setdriver", description="Who drives when the bot picks Pallasgreen 🚜 (admins)")
+    @app_commands.command(name="setdriver", description="Who drives when the bot picks Pallasgreen 🚜 (owner only)")
     @app_commands.describe(driver="The designated driver")
     async def setdriver_cmd(inter: discord.Interaction, driver: discord.User) -> None:
         if not is_admin(inter):
-            await inter.response.send_message("🔒 Admins only.", ephemeral=True)
+            await inter.response.send_message("🔒 Server owner only.", ephemeral=True)
             return
         store.data["pallasgreen_driver"] = driver.id
         store.save()
