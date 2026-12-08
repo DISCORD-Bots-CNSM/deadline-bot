@@ -13,12 +13,14 @@ when a due date moves, and lets anyone add deadlines that aren't on Moodle.
 | `/deadline digest enable` | Get a daily DM with your next 7 days |
 | `/deadline export` | Download an `.ics` file for your upcoming deadlines |
 | `/deadline refresh` | Check Moodle right now |
+| `/freedom` | Countdown to the end of exams |
 
 Moodle is checked every 3 hours. Reminders are posted once each; if the bot
 was offline when a reminder was due, it posts it as soon as it's back. Reminder
 posts include personal **Done**, **Snooze 1d**, and **Snooze 3d** buttons. These
 only affect the person who clicked them. Personal DMs and the 08:00 daily digest
-are opt-in; digest time uses the configured timezone.
+are opt-in; digest time uses the configured timezone. The bot also posts a
+quick exam-reaction poll after each exam.
 
 ---
 

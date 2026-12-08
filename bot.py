@@ -2,7 +2,7 @@
 
 Reads deadlines from a Moodle calendar link, posts a reminder in Discord
 before each one is due, and lets people add their own with /deadline add.
-Also knows the exam timetable (EXAMS below) and rates how cooked everyone is.
+Also reads the exam timetable and rates how cooked everyone is.
 """
 
 from __future__ import annotations
@@ -61,6 +61,22 @@ def exam_deadlines() -> list[Deadline]:
     return out
 
 
+def exam_windows() -> list[tuple[str, str, datetime, datetime]]:
+    """(name, code, start, end) for each exam."""
+    out = []
+    for exam in EXAMS:
+        start = datetime.strptime(exam["start"], "%Y-%m-%d %H:%M").replace(tzinfo=TZ)
+        hour, minute = (int(value) for value in exam["end"].split(":"))
+        out.append((
+            exam["name"], exam["code"], start,
+            start.replace(hour=hour, minute=minute)))
+    return out
+
+
+POLL_WINDOW = timedelta(hours=8)  # post the poll up to 8h after an exam ends
+POLL_CHOICES = [("😎", "Nailed it"), ("😐", "Survived"), ("💀", "Cooked")]
+
+
 class DeadlineBot(discord.Client):
     def __init__(self) -> None:
         super().__init__(intents=discord.Intents.default())
@@ -73,7 +89,8 @@ class DeadlineBot(discord.Client):
         self.tree.add_command(cooked_cmd)
         self.tree.add_command(exams_cmd)
         self.tree.add_command(excuse_cmd)
-        self.add_dynamic_items(DeadlineAction)
+        self.tree.add_command(freedom_cmd)
+        self.add_dynamic_items(DeadlineAction, PollButton)
         synced = await self.tree.sync()
         log.info("%d commands synced", len(synced))
         check_loop.start()
@@ -367,6 +384,17 @@ async def run_check() -> None:
             if d.due.date() == now.date() and now.time() >= GOOD_LUCK_AT
             and now < d.due and _mark(f"{d.uid}|{d.due.isoformat()}|luck")]
 
+    # "How did it go?" poll once each exam ends
+    polls = [(name, code, end) for name, code, start, end in exam_windows()
+             if end <= now < end + POLL_WINDOW
+             and _mark(f"exam:{code}|{end.isoformat()}|poll")]
+
+    # Celebration when the last exam ends
+    windows = exam_windows()
+    last_end = max((w[3] for w in windows), default=None)
+    freedom = bool(last_end) and last_end <= now < last_end + timedelta(hours=12) \
+        and _mark(f"freedom|{last_end.isoformat()}|party")
+
     # Monday-morning cooked report (once per week)
     weekly = False
     if now.weekday() == 0 and now.time() >= WEEKLY_REPORT_AT:
@@ -378,7 +406,7 @@ async def run_check() -> None:
     prune(STORE, now)
     STORE.save()  # also the heartbeat the Docker healthcheck watches
 
-    public = moved or reminders or luck or weekly or announce
+    public = moved or reminders or luck or weekly or announce or polls or freedom
     if not (public or personal or digest_users):
         return
     if public:
@@ -403,6 +431,11 @@ async def run_check() -> None:
                     colour=discord.Colour.green()))
             if weekly:
                 await ch.send(embed=cooked_embed(now, "📊 Monday cooked report"))
+            for name, code, end in polls:
+                key = code.replace(" ", "")
+                await ch.send(embed=poll_embed(key, name), view=poll_view(key))
+            if freedom:
+                await ch.send(embed=freedom_embed(now))
 
     for user_id, deadline, markers, was_snoozed in personal:
         try:
@@ -731,7 +764,7 @@ async def help_cmd(inter: discord.Interaction) -> None:
         f"Deadlines come from Moodle automatically (checked every "
         f"{CHECK_HOURS:g}h). Reminders go to <#{CHANNEL_ID}> {days} day(s) "
         "before each one, and when a due date moves. Exams get reminders "
-        "14, 7 and 1 day before, plus a good-luck message that morning.\n\n"
+        "14, 7 and 1 day before, a good-luck message that morning, and a 'how did it go?' poll after.\n\n"
         "**/deadline list** – what's coming up (`private: True` shows only you)\n"
         "**/deadline add** – add something that isn't on Moodle. Pick the date "
         "from the suggestions, or type `12/12`, `tomorrow`, `fri`…\n"
@@ -743,7 +776,8 @@ async def help_cmd(inter: discord.Interaction) -> None:
         "**/deadline refresh** – check Moodle now\n"
         "**/exams** – exam timetable with countdowns\n"
         "**/cooked** – how cooked are we? 🔥\n"
-        "**/excuse** – an official excuse for a late assignment 🎲"))
+        "**/excuse** – an official excuse for a late assignment 🎲\n"
+        "**/freedom** – countdown to the end of exams 🕊️"))
     await inter.response.send_message(embed=e, ephemeral=True)
 
 
@@ -773,6 +807,91 @@ def exams_embed(now: datetime | None = None,
 @app_commands.command(name="exams", description="Exam timetable with countdowns")
 async def exams_cmd(inter: discord.Interaction) -> None:
     await inter.response.send_message(embed=exams_embed())
+
+
+# ------------------------------------------------------- after-exam polls
+
+def poll_embed(key: str, name: str) -> discord.Embed:
+    votes = STORE.data.get("polls", {}).get(key, {})
+    counts = [sum(1 for v in votes.values() if v == i)
+              for i in range(len(POLL_CHOICES))]
+    total = sum(counts)
+    lines = []
+    for (emoji, label), n in zip(POLL_CHOICES, counts):
+        bar = "█" * round(10 * n / total) if total else ""
+        lines.append(f"{emoji} **{label}** {bar} {n}")
+    e = discord.Embed(title=f"✅ {name} is done!",
+                      description="How did it go?\n\n" + "\n".join(lines),
+                      colour=discord.Colour.teal())
+    e.set_footer(text=f"{total} vote{'s' * (total != 1)} · tap to vote, tap again to change")
+    return e
+
+
+class PollButton(discord.ui.DynamicItem[discord.ui.Button],
+                 template=r"poll:(?P<key>[A-Za-z0-9]+):(?P<choice>[0-9])"):
+    def __init__(self, key: str, choice: int) -> None:
+        emoji, label = POLL_CHOICES[choice]
+        super().__init__(discord.ui.Button(
+            label=label, emoji=emoji, style=discord.ButtonStyle.secondary,
+            custom_id=f"poll:{key}:{choice}"))
+        self.key, self.choice = key, choice
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction,
+                             item: discord.ui.Button, match) -> "PollButton":
+        return cls(match["key"], int(match["choice"]))
+
+    async def callback(self, inter: discord.Interaction) -> None:
+        if self.choice >= len(POLL_CHOICES):
+            return
+        STORE.data.setdefault("polls", {}).setdefault(self.key, {})[
+            str(inter.user.id)] = self.choice
+        STORE.save()
+        name = next(
+            (exam["name"] for exam in EXAMS
+             if exam["code"].replace(" ", "") == self.key),
+            self.key)
+        await inter.response.edit_message(embed=poll_embed(self.key, name))
+
+
+def poll_view(key: str) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    for i in range(len(POLL_CHOICES)):
+        view.add_item(PollButton(key, i))
+    return view
+
+
+# ------------------------------------------------------------------ /freedom
+
+def freedom_embed(now: datetime | None = None) -> discord.Embed:
+    now = now or datetime.now(TZ)
+    windows = exam_windows()
+    if not windows:
+        return discord.Embed(title="🕊️ No exams on the timetable. Freedom!")
+    last_name, _, _, last_end = max(windows, key=lambda w: w[3])
+    done = sum(1 for w in windows if w[3] <= now)
+    if now >= last_end:
+        e = discord.Embed(
+            title="🎉 EXAMS ARE OVER 🎉",
+            description=(f"All {len(windows)} exams done. You are **free**. 🕊️\n\n"
+                         "Go outside. Sleep. Touch grass. Uninstall Moodle "
+                         "(don't actually)."),
+            colour=discord.Colour.gold())
+        return e
+    t = int(last_end.timestamp())
+    bar = "🟩" * done + "⬜" * (len(windows) - done)
+    nxt = next((w for w in sorted(windows, key=lambda w: w[2]) if w[3] > now), None)
+    lines = [f"Freedom <t:{t}:R>, when **{last_name}** ends (<t:{t}:f>)",
+             "", f"{bar} {done}/{len(windows)} exams done"]
+    if nxt and nxt[0] != last_name:
+        lines.append(f"Next: **{nxt[0]}** <t:{int(nxt[2].timestamp())}:R>")
+    return discord.Embed(title="🕊️ Countdown to freedom", description="\n".join(lines),
+                         colour=discord.Colour.green())
+
+
+@app_commands.command(name="freedom", description="Countdown to the end of exams 🕊️")
+async def freedom_cmd(inter: discord.Interaction) -> None:
+    await inter.response.send_message(embed=freedom_embed())
 
 
 # ------------------------------------------------------------------ /excuse
