@@ -252,12 +252,12 @@ async def get_channel() -> discord.abc.Messageable | None:
 
 
 def can_remove(user: discord.abc.User, entry: dict) -> bool:
-    """The person who added it, or anyone who can manage messages."""
+    """The person who added it, or the server owner."""
     owner = entry.get("added_by_id")
     if owner is None or owner == user.id:  # entries from before this was tracked
         return True
-    perms = getattr(user, "guild_permissions", None)
-    return bool(perms and perms.manage_messages)
+    guild = getattr(user, "guild", None)
+    return guild is not None and guild.owner_id == user.id
 
 
 # -------------------------------------------------------------- cooked meter
@@ -736,8 +736,8 @@ async def remove_cmd(inter: discord.Interaction, id: int) -> None:
         return
     if not can_remove(inter.user, entry):
         await inter.response.send_message(
-            f"❌ Only {entry.get('added_by', 'the person who added it')} or a "
-            "moderator can remove that one.", ephemeral=True)
+            f"❌ Only {entry.get('added_by', 'the person who added it')} or "
+            "the server owner can remove that one.", ephemeral=True)
         return
     STORE.remove_manual(id)
     log.info("Deadline #%s (%s) removed by %s (%s)", id, entry["title"],
