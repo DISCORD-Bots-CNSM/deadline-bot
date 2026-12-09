@@ -108,7 +108,7 @@ class Store:
         self.data = {
             "manual": [], "sent": [], "known": {}, "next_id": 1,
             "users": {}, "completed": {}, "snoozed": {},
-            "personal_sent": [], "digest_sent": [],
+            "personal_sent": [], "digest_sent": [], "quotes": {},
         }
         if path.exists():
             self.data.update(json.loads(path.read_text(encoding="utf-8")))
@@ -201,6 +201,17 @@ class Store:
 
     def mark_digest_sent(self, user_id: int, day: date) -> None:
         self.data["digest_sent"].append(f"{user_id}|{day.isoformat()}")
+
+    def add_quote(self, day: date, user_id: int, author: str, text: str) -> bool:
+        quotes = self.data["quotes"].setdefault(day.isoformat(), [])
+        if any(quote["user_id"] == user_id for quote in quotes):
+            return False
+        quotes.append({"user_id": user_id, "author": author, "text": text})
+        self.save()
+        return True
+
+    def quotes_for_day(self, day: date) -> list[dict[str, str | int]]:
+        return list(self.data["quotes"].get(day.isoformat(), []))
 
 
 # ----------------------------------------------------------- reminder logic
@@ -308,6 +319,10 @@ def prune(store: Store, now: datetime, keep_days: int = 30) -> None:
         marker for marker in store.data["digest_sent"]
         if date.fromisoformat(marker.split("|")[1]) > cutoff.date()
     ]
+    store.data["quotes"] = {
+        day: quotes for day, quotes in store.data["quotes"].items()
+        if date.fromisoformat(day) > cutoff.date()
+    }
 
 
 # ------------------------------------------------------------ date parsing
