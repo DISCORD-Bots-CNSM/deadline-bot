@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 
 import ctf
 import hangout
+import football
 from deadlines import (Deadline, Store, deadlines_to_ical, due_reminders,
                        find_moved, load_exams, parse_due, parse_moodle_ical,
                        personal_reminders_due, prune)
@@ -100,6 +101,7 @@ class DeadlineBot(discord.Client):
         self.add_dynamic_items(DeadlineAction, PollButton)
         ctf.setup(self, STORE, TZ)  # CTF of the day (ctf.py)
         hangout.setup(self, STORE)  # /eat /hangout /addspot (hangout.py)
+        football.setup(self, STORE)  # /motor /united + match alerts (football.py)
         synced = await self.tree.sync()
         log.info("%d commands synced", len(synced))
         check_loop.start()
