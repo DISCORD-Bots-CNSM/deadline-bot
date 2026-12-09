@@ -18,6 +18,8 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 
+import io
+
 import aiohttp
 import discord
 from discord import app_commands
@@ -121,6 +123,7 @@ def ts(dt: datetime, style: str) -> str:
 class Football:
     def __init__(self, client: discord.Client, store):
         self.client, self.store = client, store
+        self.banner: bytes | None = None
         self.d = store.data.setdefault("football", {})
         for k, v in {"channel": None, "cache": {}, "watch": {}, "sent": {}}.items():
             self.d.setdefault(k, v)
@@ -292,7 +295,21 @@ def setup(client: discord.Client, store) -> Football:
             if not c:
                 await inter.followup.send("⚠️ Couldn't reach the football data right now. Try again later.")
                 return
-        await inter.followup.send(embed=fb.team_embed(team, c))
+        embed = fb.team_embed(team, c)
+        if team == "united":
+            if fb.banner is None:
+                try:
+                    from banner import united_banner
+                    fb.banner = united_banner()
+                except Exception:
+                    log.exception("Couldn't draw the United banner")
+                    fb.banner = b""
+            if fb.banner:
+                embed.set_image(url="attachment://animals_of_the_grass.png")
+                await inter.followup.send(embed=embed, file=discord.File(
+                    io.BytesIO(fb.banner), filename="animals_of_the_grass.png"))
+                return
+        await inter.followup.send(embed=embed)
 
     @app_commands.command(name="motor", description="Motor Lublin: next match and last result 🟡🔵")
     async def motor_cmd(inter: discord.Interaction) -> None:
