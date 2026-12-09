@@ -7,6 +7,7 @@ Also reads the exam timetable and rates how cooked everyone is.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import logging
@@ -51,6 +52,9 @@ EXAM_REMINDER_DAYS = [14, 7, 1]
 GOOD_LUCK_AT = time(8, 0)       # exam-morning message
 WEEKLY_REPORT_AT = time(9, 0)   # Monday cooked report
 DIGEST_AT = time(8, 0)
+QUOTE_PROMPT_AT = time(10, 0)
+QUOTE_POST_AT = time(13, 0)
+QUOTE_SCHEDULE = [time(10, 0, tzinfo=TZ), time(13, 0, tzinfo=TZ)]
 
 
 def exam_deadlines() -> list[Deadline]:
@@ -92,12 +96,14 @@ class DeadlineBot(discord.Client):
         self.tree.add_command(exams_cmd)
         self.tree.add_command(excuse_cmd)
         self.tree.add_command(freedom_cmd)
+        self.tree.add_command(quote_cmd)
         self.add_dynamic_items(DeadlineAction, PollButton)
         ctf.setup(self, STORE, TZ)  # CTF of the day (ctf.py)
         hangout.setup(self, STORE)  # /eat /hangout /addspot (hangout.py)
         synced = await self.tree.sync()
         log.info("%d commands synced", len(synced))
         check_loop.start()
+        quote_loop.start()
 
 
 client = DeadlineBot()
@@ -364,6 +370,48 @@ def due_digest_users(now: datetime) -> list[int]:
     ]
 
 
+quote_schedule_lock = asyncio.Lock()
+
+
+async def send_due_quotes(now: datetime) -> None:
+    async with quote_schedule_lock:
+        prompt_key = f"quote-prompt|{now.date().isoformat()}|v1"
+        post_key = f"quote-post|{now.date().isoformat()}|v1"
+        prompt = now.time() >= QUOTE_PROMPT_AT and prompt_key not in STORE.data["sent"]
+        post = now.time() >= QUOTE_POST_AT and post_key not in STORE.data["sent"]
+        if not (prompt or post):
+            return
+
+        ch = await get_channel()
+        if ch is None:
+            log.error("Skipped daily quote messages; channel unavailable")
+            return
+        if prompt:
+            await ch.send(
+                "@everyone Good morning! Submit your quote of the day with "
+                "`/quote` before 1pm. One random submission will be posted here "
+                "at 1pm.",
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=True, users=False, roles=False))
+            _mark(prompt_key)
+            STORE.save()
+        if post:
+            quotes = STORE.quotes_for_day(now.date())
+            if quotes:
+                quote = random.choice(quotes)
+                formatted = quote["text"].replace("\n", "\n> ")
+                embed = discord.Embed(
+                    title="💬 Quote of the day",
+                    description=f"> {formatted}\n\n— {quote['author']}",
+                    colour=discord.Colour.blurple())
+                await ch.send(
+                    embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await ch.send("No quotes were submitted today.")
+            _mark(post_key)
+            STORE.save()
+
+
 async def run_check() -> None:
     now = datetime.now(TZ)
     if last_fetch is None or now - last_fetch >= timedelta(hours=CHECK_HOURS):
@@ -412,6 +460,7 @@ async def run_check() -> None:
 
     public = moved or reminders or luck or weekly or announce or polls or freedom
     if not (public or personal or digest_users):
+        await send_due_quotes(now)
         return
     if public:
         ch = await get_channel()
@@ -474,6 +523,7 @@ async def run_check() -> None:
             continue
         STORE.mark_digest_sent(user_id, now.date())
     STORE.save()
+    await send_due_quotes(now)
 
 
 @tasks.loop(minutes=15)
@@ -495,6 +545,19 @@ async def before_loop() -> None:
     STORE.save()
 
 
+@tasks.loop(time=QUOTE_SCHEDULE)
+async def quote_loop() -> None:
+    try:
+        await send_due_quotes(datetime.now(TZ))
+    except Exception:
+        log.exception("Daily quote posting failed; the reminder check will retry")
+
+
+@quote_loop.before_loop
+async def before_quote_loop() -> None:
+    await client.wait_until_ready()
+
+
 # ------------------------------------------------------------ slash commands
 
 deadline = app_commands.Group(name="deadline", description="College deadlines")
@@ -502,6 +565,33 @@ alerts_group = app_commands.Group(name="alerts", description="Manage personal DM
 digest_group = app_commands.Group(name="digest", description="Manage your daily DM digest")
 deadline.add_command(alerts_group)
 deadline.add_command(digest_group)
+
+
+@app_commands.command(name="quote", description="Submit your quote of the day")
+@app_commands.describe(text="Your quote (up to 1000 characters)")
+async def quote_cmd(inter: discord.Interaction,
+                    text: app_commands.Range[str, 1, 1000]) -> None:
+    now = datetime.now(TZ)
+    if inter.channel_id != CHANNEL_ID:
+        await inter.response.send_message(
+            f"Submit your quote in <#{CHANNEL_ID}>.", ephemeral=True)
+        return
+    if now.time() >= QUOTE_POST_AT:
+        await inter.response.send_message(
+            "Quote submissions are closed for today; try again tomorrow morning.",
+            ephemeral=True)
+        return
+    text = text.strip()
+    if not text:
+        await inter.response.send_message("Your quote can't be blank.", ephemeral=True)
+        return
+    if not STORE.add_quote(now.date(), inter.user.id, inter.user.display_name, text):
+        await inter.response.send_message(
+            "You already submitted a quote today.", ephemeral=True)
+        return
+    await inter.response.send_message(
+        "✅ Quote saved! One random submission will be posted at 1pm.",
+        ephemeral=True)
 
 
 async def date_autocomplete(inter: discord.Interaction, current: str
@@ -775,6 +865,7 @@ async def help_cmd(inter: discord.Interaction) -> None:
         "**/deadline today** or **/deadline week** – private quick filters\n"
         "**/deadline alerts enable|disable|status** – personal reminder DMs\n"
         "**/deadline digest enable|disable|status** – daily 7-day summary DM\n"
+        "**/quote** – submit your quote of the day before 1pm\n"
         "**/deadline export** – download an up-to-date `.ics` calendar file\n"
         "**/deadline remove** – remove one you added (pick it from the list)\n"
         "**/deadline refresh** – check Moodle now\n"

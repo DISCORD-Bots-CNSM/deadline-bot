@@ -29,6 +29,21 @@ class StoreFeatureTests(unittest.TestCase):
         self.assertFalse(store.user_settings(42)["alerts"])
         self.assertEqual(store.user_settings(42)["reminder_days"], [7, 1])
 
+    def test_quote_submissions_are_one_per_user_per_day_and_persist(self):
+        day = self.now.date()
+
+        self.assertTrue(self.store.add_quote(day, 42, "Alex", "Stay curious"))
+        self.assertFalse(self.store.add_quote(day, 42, "Alex", "Second quote"))
+        self.assertTrue(self.store.add_quote(day, 43, "Sam", "Keep going"))
+        self.assertTrue(self.store.add_quote(day + timedelta(days=1), 42,
+                                             "Alex", "New day"))
+
+        quotes = self.store.quotes_for_day(day)
+        self.assertEqual([quote["text"] for quote in quotes],
+                         ["Stay curious", "Keep going"])
+        reloaded = Store(self.store.path)
+        self.assertEqual(reloaded.quotes_for_day(day), quotes)
+
     def test_personal_alert_is_one_shot_until_due_changes(self):
         self.store.set_user_alerts(42, True, [7, 1])
 
