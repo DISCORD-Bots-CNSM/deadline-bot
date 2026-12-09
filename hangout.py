@@ -195,7 +195,7 @@ def driver_ping(store) -> str:
 
 def pallasgreen_msg(store, who: discord.abc.User) -> str:
     return (f"🚜 {link(PALLASGREEN)}. The bot has spoken.\n"
-            f"{driver_ping(store)} start the car, you're driving {who.mention} home 🛣️")
+            f"{driver_ping(store)} start the car, you're driving **Ernest** home 🛣️")
 
 
 TAG_CHOICES = [app_commands.Choice(name=t, value=t) for t in TAGS][:25]
@@ -321,7 +321,7 @@ def setup(client: discord.Client, store) -> None:
                 result = f"🏆 {link(win)} wins with {top} vote{'s' * (top != 1)}{tie}!"
                 if win.get("egg"):
                     result += (f"\n{driver_ping(store)} the people have spoken. "
-                               f"Start the car, you're driving {inter.user.mention} to Pallasgreen 🚜")
+                               f"Start the car, you're driving **Ernest** home to Pallasgreen 🚜")
                 elif win["kind"] == "cafe":
                     result += f"\n-# {BRANDON}"
             tally = "\n".join(f"{NUMBERS[i]} {s['name']}: {counts[i]}"
