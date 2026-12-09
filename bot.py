@@ -54,6 +54,7 @@ WEEKLY_REPORT_AT = time(9, 0)   # Monday cooked report
 DIGEST_AT = time(8, 0)
 QUOTE_PROMPT_AT = time(10, 0)
 QUOTE_POST_AT = time(13, 0)
+QUOTE_POST_GRACE_END_AT = time(13, 15)
 QUOTE_SCHEDULE = [time(10, 0, tzinfo=TZ), time(13, 0, tzinfo=TZ)]
 
 
@@ -377,8 +378,11 @@ async def send_due_quotes(now: datetime) -> None:
     async with quote_schedule_lock:
         prompt_key = f"quote-prompt|{now.date().isoformat()}|v1"
         post_key = f"quote-post|{now.date().isoformat()}|v1"
-        prompt = now.time() >= QUOTE_PROMPT_AT and prompt_key not in STORE.data["sent"]
-        post = now.time() >= QUOTE_POST_AT and post_key not in STORE.data["sent"]
+        current_time = now.time()
+        prompt = (QUOTE_PROMPT_AT <= current_time < QUOTE_POST_AT
+                  and prompt_key not in STORE.data["sent"])
+        post = (QUOTE_POST_AT <= current_time < QUOTE_POST_GRACE_END_AT
+                and post_key not in STORE.data["sent"])
         if not (prompt or post):
             return
 
