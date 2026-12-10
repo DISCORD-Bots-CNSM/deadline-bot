@@ -1,11 +1,15 @@
 """Football tracker: Motor Lublin and Manchester United.
 
 /motor, /united       next match (with countdown) and last result
+/football table       this month's prediction league
 /football setchannel  post match alerts in this channel (server owner)
+/football setroast    who gets laughed at when United lose (server owner)
 
 Alerts (in the football channel):
   - about 1 hour before kick-off
   - the final score once the match is finished
+  - a "Predict the score" button on the 1-hour reminder (3 pts exact, 1 pt result)
+  - a United win streak counter (celebrates 5 in a row) and a roast when they lose
 
 Data comes from TheSportsDB's free API (no account needed). Set SPORTSDB_KEY
 in the environment to use a different key.
@@ -16,6 +20,8 @@ from __future__ import annotations
 
 import logging
 import os
+import random
+import re
 from datetime import datetime, timedelta, timezone
 
 import io
@@ -48,6 +54,36 @@ QUIPS = {
     "united": {"W": "GGMU 🔴", "D": "Meh. 😐", "L": "Pain. 💀"},
 }
 RESULT_EMOJI = {"W": "✅", "D": "🤝", "L": "❌"}
+
+# United win streak + who gets laughed at when they lose (change with /football setroast)
+STREAK_GOAL = 5
+ROAST_DEFAULT = 344070950339346432  # Keeperview
+LAUGHS = ["😂😂😂 HAHAHAHAHA", "🤣🤣🤣 LMAOOOO", "😂🫵 HAHA", "💀💀💀 NOT AGAIN"]
+ROAST_LINES = [
+    "how we feeling? 🤡",
+    "animals of the grass? more like animals of the *bench* 🐑",
+    "we are not nice... at football either 💀",
+    "tell us again how this is the season 🤣",
+    "it's ok, there's always next season. and the one after that. 🫠",
+]
+
+# "Worst player" award after a United loss or draw. Pure banter, no real ratings.
+WORST_PLAYERS = [("Dalot", 3), ("Maguire", 3), ("Bruno Fernandes", 3), ("the goalkeeper", 1),
+                 ("the manager", 1), ("the kit man", 0.3)]
+WORST_REASONS = [
+    "lost the ball more times than he touched it",
+    "was spotted defending in the wrong postcode",
+    "passed it to the other team like they were teammates",
+    "jogged back like he was on a Sunday stroll",
+    "complained to the ref for 90 minutes straight",
+    "had a heat map that was one single dot",
+    "made the opposition look like Real Madrid",
+]
+
+# Prediction league points
+EXACT_PTS, RESULT_PTS = 3, 1
+
+_FB: "Football | None" = None  # set in setup(), used by the persistent predict button
 
 
 # ------------------------------------------------------------------ data
@@ -118,6 +154,68 @@ def ts(dt: datetime, style: str) -> str:
     return f"<t:{int(dt.timestamp())}:{style}>"  # shows in each person's own timezone
 
 
+def worst_player() -> str:
+    names, weights = zip(*WORST_PLAYERS)
+    who = random.choices(names, weights=weights)[0]
+    rating = random.choice([1.8, 2.4, 2.9, 3.1, 3.3, 3.6, 3.9])
+    return f"🗑️ **Worst player:** {who} — **{rating}/10**, {random.choice(WORST_REASONS)}."
+
+
+def streak_bar(n: int) -> str:
+    return "🔥" * min(n, STREAK_GOAL) + "⬜" * max(0, STREAK_GOAL - n) + (f" (+{n - STREAK_GOAL})" if n > STREAK_GOAL else "")
+
+
+class PredictModal(discord.ui.Modal):
+    def __init__(self, eid: str, ev: dict):
+        super().__init__(title="🔮 Predict the score")
+        self.eid = eid
+        self.home = discord.ui.TextInput(label=ev["home"][:45], placeholder="0", max_length=2)
+        self.away = discord.ui.TextInput(label=ev["away"][:45], placeholder="0", max_length=2)
+        self.add_item(self.home)
+        self.add_item(self.away)
+
+    async def on_submit(self, inter: discord.Interaction) -> None:
+        fb = _FB
+        try:
+            h, a = int(str(self.home.value).strip()), int(str(self.away.value).strip())
+            if not (0 <= h <= 20 and 0 <= a <= 20):
+                raise ValueError
+        except ValueError:
+            await inter.response.send_message("❌ Use numbers like 2 and 1.", ephemeral=True)
+            return
+        w = fb.d["watch"].get(self.eid)
+        if not w or fb.now() >= kickoff(w["ev"]):
+            await inter.response.send_message("🔒 Too late, the match has kicked off.", ephemeral=True)
+            return
+        fb.d["preds"].setdefault(self.eid, {})[str(inter.user.id)] = [h, a]
+        fb.store.save()
+        ev = w["ev"]
+        await inter.response.send_message(
+            f"🔮 Locked in: **{ev['home']} {h}–{a} {ev['away']}**. You can change it until kick-off.",
+            ephemeral=True)
+
+
+class PredictButton(discord.ui.DynamicItem[discord.ui.Button], template=r"fbpred:(?P<eid>[0-9]+)"):
+    def __init__(self, eid: str):
+        super().__init__(discord.ui.Button(label="Predict the score", emoji="🔮",
+                                           style=discord.ButtonStyle.primary,
+                                           custom_id=f"fbpred:{eid}"))
+        self.eid = eid
+
+    @classmethod
+    async def from_custom_id(cls, inter: discord.Interaction, item: discord.ui.Button,
+                             match: re.Match[str], /):
+        return cls(match["eid"])
+
+    async def callback(self, inter: discord.Interaction) -> None:
+        fb = _FB
+        w = fb.d["watch"].get(self.eid) if fb else None
+        if not w or fb.now() >= kickoff(w["ev"]):
+            await inter.response.send_message("🔒 Predictions are closed for this match.", ephemeral=True)
+            return
+        await inter.response.send_modal(PredictModal(self.eid, w["ev"]))
+
+
 # ------------------------------------------------------------------ tracker
 
 class Football:
@@ -125,7 +223,8 @@ class Football:
         self.client, self.store = client, store
         self.banner: bytes | None = None
         self.d = store.data.setdefault("football", {})
-        for k, v in {"channel": None, "cache": {}, "watch": {}, "sent": {}}.items():
+        for k, v in {"channel": None, "cache": {}, "watch": {}, "sent": {}, "preds": {},
+                     "table": {}, "streak": 0, "roast": ROAST_DEFAULT}.items():
             self.d.setdefault(k, v)
 
     @staticmethod
@@ -206,7 +305,9 @@ class Football:
             # 1 hour before
             if "hour" not in sent and timedelta(0) < ko - now <= HOUR_BEFORE:
                 if ch is not None:
-                    await ch.send(embed=self.hour_embed(team, ev))
+                    view = discord.ui.View(timeout=None)
+                    view.add_item(PredictButton(eid))
+                    await ch.send(embed=self.hour_embed(team, ev), view=view)
                 self.mark(eid, "hour")
             elif "hour" not in sent and now >= ko:
                 self.mark(eid, "hour")  # bot was down; don't send a late reminder
@@ -219,8 +320,7 @@ class Football:
                     continue
                 cur = event(found[0]) if found else ev
                 if cur["status"] in FINISHED and cur["hs"] is not None:
-                    if ch is not None:
-                        await ch.send(embed=self.ft_embed(team, cur))
+                    await self.full_time(ch, team, cur)
                     self.mark(eid, "ft")
                     self.d["watch"].pop(eid, None)
                     self.d["cache"].setdefault(team, {})["fetched"] = None  # refresh next tick
@@ -234,6 +334,89 @@ class Football:
                     self.d["watch"].pop(eid, None)
                     self.mark(eid, "gaveup")
         self.store.save()
+
+    def score_predictions(self, ev: dict) -> list[str]:
+        preds = self.d["preds"].pop(ev["id"], {})
+        if not preds:
+            return []
+        ko = kickoff(ev) or self.now()
+        month = self.d["table"].setdefault(ko.strftime("%Y-%m"), {})
+        real = (ev["hs"] > ev["as"]) - (ev["hs"] < ev["as"])
+        exact, right, wrong = [], [], []
+        for uid, (h, a) in preds.items():
+            if [h, a] == [ev["hs"], ev["as"]]:
+                pts, bucket = EXACT_PTS, exact
+            elif (h > a) - (h < a) == real:
+                pts, bucket = RESULT_PTS, right
+            else:
+                pts, bucket = 0, wrong
+            month[uid] = month.get(uid, 0) + pts
+            bucket.append(f"<@{uid}> ({h}–{a})")
+        lines = []
+        if exact:
+            lines.append(f"🎯 **Exact score (+{EXACT_PTS}):** " + ", ".join(exact))
+        if right:
+            lines.append(f"👍 **Right result (+{RESULT_PTS}):** " + ", ".join(right))
+        if wrong:
+            lines.append("🤡 **Way off:** " + ", ".join(wrong))
+        return lines
+
+    async def full_time(self, ch, team: str, ev: dict) -> None:
+        r = result_for(team, ev) or "D"
+        embed = self.ft_embed(team, ev)
+        file = None
+        roast = None
+        if team == "united":
+            before = self.d["streak"]
+            if r == "W":
+                self.d["streak"] = before + 1
+                n = self.d["streak"]
+                if n == STREAK_GOAL:
+                    embed.add_field(name="🔥 FIVE IN A ROW 🔥",
+                                    value=f"{streak_bar(n)}\nAnimals of the grass. We are not nice.",
+                                    inline=False)
+                    try:
+                        from banner import united_banner
+                        file = discord.File(io.BytesIO(united_banner()), filename="animals_of_the_grass.png")
+                        embed.set_image(url="attachment://animals_of_the_grass.png")
+                    except Exception:
+                        log.exception("Couldn't draw the United banner")
+                else:
+                    embed.add_field(name="🔥 Win streak", value=f"{streak_bar(n)}  {n}/{STREAK_GOAL}",
+                                    inline=False)
+            else:
+                self.d["streak"] = 0
+                embed.add_field(name="\u200b", value=worst_player(), inline=False)
+                if before:
+                    embed.add_field(name="🔥 Win streak", value=f"Dead at {before}. ⬜⬜⬜⬜⬜", inline=False)
+                if r == "L":
+                    who = f"<@{self.d['roast']}>" if self.d.get("roast") else "United fans"
+                    roast = (f"{random.choice(LAUGHS)}\nUnited lost **{ev['hs']}–{ev['as']}**"
+                             + (f" and the {before}-game win streak is gone" if before else "")
+                             + f"\n{who} {random.choice(ROAST_LINES)}")
+        lines = self.score_predictions(ev)
+        if lines:
+            embed.add_field(name="🔮 Predictions", value="\n".join(lines)[:1024], inline=False)
+        if ch is None:
+            return
+        if file:
+            await ch.send(embed=embed, file=file)
+        else:
+            await ch.send(embed=embed)
+        if roast:
+            await ch.send(roast, allowed_mentions=discord.AllowedMentions(users=True))
+
+    def table_embed(self) -> discord.Embed:
+        month = self.now().strftime("%Y-%m")
+        rows = sorted(self.d["table"].get(month, {}).items(), key=lambda kv: -kv[1])
+        medals = ["🥇", "🥈", "🥉"]
+        text = "\n".join(f"{medals[i] if i < 3 else f'`{i + 1}.`'} <@{uid}> — **{pts}** pts"
+                         for i, (uid, pts) in enumerate(rows[:15])) or "No predictions scored yet this month."
+        e = discord.Embed(title=f"🔮 Prediction league · {self.now():%B}", description=text,
+                          colour=discord.Colour.blurple())
+        e.set_footer(text=f"Exact score {EXACT_PTS} pts · right result {RESULT_PTS} pt · "
+                          "predict from the 1-hour reminder until kick-off")
+        return e
 
     # -------------------------------------------------------------- embeds
 
@@ -276,6 +459,9 @@ class Football:
             e.add_field(name="🏁 Last result",
                         value=f"{RESULT_EMOJI[r]} {score_line(last)}\n-# {last['league']}",
                         inline=False)
+        if team == "united":
+            n = self.d.get("streak", 0)
+            e.add_field(name="🔥 Win streak", value=f"{streak_bar(n)}  {n}/{STREAK_GOAL}", inline=False)
         e.set_footer(text="Alerts 1h before kick-off and at full time · data: TheSportsDB")
         return e
 
@@ -283,7 +469,8 @@ class Football:
 # ------------------------------------------------------------------ wiring
 
 def setup(client: discord.Client, store) -> Football:
-    fb = Football(client, store)
+    global _FB
+    fb = _FB = Football(client, store)
 
     async def show(inter: discord.Interaction, team: str) -> None:
         await inter.response.defer()
@@ -332,6 +519,23 @@ def setup(client: discord.Client, store) -> Football:
             "✅ Match alerts for Motor Lublin and Manchester United will be posted here.",
             ephemeral=True)
 
+    @group.command(name="table", description="This month's prediction league")
+    async def table_cmd(inter: discord.Interaction) -> None:
+        await inter.response.send_message(embed=fb.table_embed(),
+                                          allowed_mentions=discord.AllowedMentions.none())
+
+    @group.command(name="setroast", description="Who gets laughed at when United lose (owner only)")
+    @app_commands.describe(user="The United fan to roast")
+    async def setroast_cmd(inter: discord.Interaction, user: discord.User) -> None:
+        if inter.guild is None or inter.user.id != inter.guild.owner_id:
+            await inter.response.send_message("🔒 Server owner only.", ephemeral=True)
+            return
+        fb.d["roast"] = user.id
+        fb.store.save()
+        await inter.response.send_message(f"😈 {user.mention} will now be roasted every time United lose.",
+                                          allowed_mentions=discord.AllowedMentions.none())
+
+    client.add_dynamic_items(PredictButton)
     client.tree.add_command(motor_cmd)
     client.tree.add_command(united_cmd)
     client.tree.add_command(group)
