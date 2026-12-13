@@ -99,6 +99,7 @@ class DeadlineBot(discord.Client):
         self.tree.add_command(excuse_cmd)
         self.tree.add_command(freedom_cmd)
         self.tree.add_command(quote_cmd)
+        self.tree.add_command(dailyquote_cmd)
         self.add_dynamic_items(DeadlineAction, PollButton)
         ctf.setup(self, STORE, TZ)  # CTF of the day (ctf.py)
         hangout.setup(self, STORE)  # /eat /hangout /addspot (hangout.py)
@@ -378,6 +379,8 @@ quote_schedule_lock = asyncio.Lock()
 
 async def send_due_quotes(now: datetime) -> None:
     async with quote_schedule_lock:
+        if not STORE.data.get("quotes_enabled", True):
+            return  # turned off with /dailyquote
         prompt_key = f"quote-prompt|{now.date().isoformat()}|v1"
         post_key = f"quote-post|{now.date().isoformat()}|v1"
         current_time = now.time()
@@ -578,6 +581,10 @@ deadline.add_command(digest_group)
 async def quote_cmd(inter: discord.Interaction,
                     text: app_commands.Range[str, 1, 1000]) -> None:
     now = datetime.now(TZ)
+    if not STORE.data.get("quotes_enabled", True):
+        await inter.response.send_message(
+            "Quote of the day is turned off right now.", ephemeral=True)
+        return
     if inter.channel_id != CHANNEL_ID:
         await inter.response.send_message(
             f"Submit your quote in <#{CHANNEL_ID}>.", ephemeral=True)
@@ -598,6 +605,23 @@ async def quote_cmd(inter: discord.Interaction,
     await inter.response.send_message(
         "✅ Quote saved! One random submission will be posted at 1pm.",
         ephemeral=True)
+
+
+@app_commands.command(name="dailyquote", description="Turn the daily quote on or off (owner only)")
+@app_commands.describe(state="on or off")
+@app_commands.choices(state=[app_commands.Choice(name="on", value="on"),
+                             app_commands.Choice(name="off", value="off")])
+async def dailyquote_cmd(inter: discord.Interaction, state: app_commands.Choice[str]) -> None:
+    if inter.guild is None or inter.user.id != inter.guild.owner_id:
+        await inter.response.send_message("🔒 Server owner only.", ephemeral=True)
+        return
+    STORE.data["quotes_enabled"] = state.value == "on"
+    STORE.save()
+    if state.value == "on":
+        msg = "✅ Daily quote is **on**: prompt at 10am, quote posted at 1pm."
+    else:
+        msg = "🔕 Daily quote is **off**: no more 10am pings or 1pm posts until it's turned back on."
+    await inter.response.send_message(msg, ephemeral=True)
 
 
 async def date_autocomplete(inter: discord.Interaction, current: str
