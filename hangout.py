@@ -249,14 +249,27 @@ class Reroll(discord.ui.View):
 
 
 class Vote(discord.ui.View):
-    def __init__(self, options: list[dict], minutes: int):
+    def __init__(self, options: list[dict], minutes: int, starter_id: int | None = None,
+                 on_reroll=None, on_cancel=None):
         super().__init__(timeout=minutes * 60 + 30)
         self.options = options
         self.votes: dict[int, int] = {}          # user id -> option index
+        self.starter_id = starter_id
+        self._on_reroll, self._on_cancel = on_reroll, on_cancel
         for i, s in enumerate(options):
             b = discord.ui.Button(label=s["name"][:80], emoji=NUMBERS[i],
-                                  style=discord.ButtonStyle.primary)
+                                  style=discord.ButtonStyle.primary, row=0)
             b.callback = self._make_cb(i)
+            self.add_item(b)
+        if on_reroll:
+            b = discord.ui.Button(label="New options", emoji="🔄",
+                                  style=discord.ButtonStyle.secondary, row=1)
+            b.callback = self._reroll
+            self.add_item(b)
+        if on_cancel:
+            b = discord.ui.Button(label="Cancel", emoji="✖️",
+                                  style=discord.ButtonStyle.danger, row=1)
+            b.callback = self._cancel
             self.add_item(b)
 
     def _make_cb(self, i: int):
@@ -267,6 +280,24 @@ class Vote(discord.ui.View):
             await inter.response.send_message(f"{verb} {self.options[i]['name']} ✅",
                                               ephemeral=True)
         return cb
+
+    def _allowed(self, inter: discord.Interaction) -> bool:
+        g = inter.guild
+        return inter.user.id == self.starter_id or (g is not None and inter.user.id == g.owner_id)
+
+    async def _reroll(self, inter: discord.Interaction) -> None:
+        if not self._allowed(inter):
+            await inter.response.send_message("🔒 Only whoever started the vote can reroll it.",
+                                              ephemeral=True)
+            return
+        await self._on_reroll(inter)
+
+    async def _cancel(self, inter: discord.Interaction) -> None:
+        if not self._allowed(inter):
+            await inter.response.send_message("🔒 Only whoever started the vote can cancel it.",
+                                              ephemeral=True)
+            return
+        await self._on_cancel(inter)
 
     def counts(self) -> list[int]:
         c = [0] * len(self.options)
@@ -321,21 +352,34 @@ def setup(client: discord.Client, store) -> None:
                           kind: app_commands.Choice[str] | None = None,
                           tag: app_commands.Choice[str] | None = None,
                           minutes: app_commands.Range[int, 1, 60] = 10) -> None:
-        options = pick(spots(store), kind.value if kind else None, tag.value if tag else None, n=3)
+        kv, tv = (kind.value if kind else None), (tag.value if tag else None)
+        starter = inter.user
+
+        def fresh(exclude: set[str] = frozenset()) -> list[dict]:
+            pool = [s for s in spots(store)
+                    if (not kv or s["kind"] == kv) and (not tv or tv in s["tags"])]
+            unseen = [s for s in pool if s["name"] not in exclude]
+            opts = random.sample(unseen if len(unseen) >= 2 else pool, min(3, len(pool)))
+            if len(opts) == 3 and random.random() < PALLASGREEN_CHANCE * 2:
+                opts[random.randrange(3)] = PALLASGREEN
+            return opts
+
+        options = fresh()
         if len(options) < 2:
             await inter.response.send_message(
                 "Not enough places match that to vote on. Add more with /addspot", ephemeral=True)
             return
-        if len(options) == 3 and random.random() < PALLASGREEN_CHANCE * 2:
-            options[random.randrange(3)] = PALLASGREEN
-        view = Vote(options, minutes)
-        lines = "\n".join(f"{NUMBERS[i]} {label(s, tags=False)}" for i, s in enumerate(options))
-        await inter.response.send_message(
-            f"🗳️ **Where are we going?** ({inter.user.display_name} asked)\n{lines}\n"
-            f"-# Vote with the buttons · closes in {minutes} min", view=view)
-        msg = await inter.original_response()
 
-        async def close() -> None:
+        state = {"options": options, "view": None, "task": None, "round": 0}
+
+        def text() -> str:
+            lines = "\n".join(f"{NUMBERS[i]} {label(s, tags=False)}"
+                              for i, s in enumerate(state["options"]))
+            again = f" · reroll #{state['round']}" if state["round"] else ""
+            return (f"🗳️ **Where are we going?** ({starter.display_name} asked)\n{lines}\n"
+                    f"-# Vote with the buttons · closes in {minutes} min{again}")
+
+        async def close(view: Vote, options: list[dict]) -> None:
             await asyncio.sleep(minutes * 60)
             view.stop()
             counts = view.counts()
@@ -363,7 +407,34 @@ def setup(client: discord.Client, store) -> None:
             except discord.HTTPException:
                 log.exception("Couldn't close hangout vote")
 
-        asyncio.create_task(close())
+        def start() -> Vote:
+            view = Vote(state["options"], minutes, starter.id, on_reroll=reroll, on_cancel=cancel)
+            state["view"] = view
+            return view
+
+        def stop_current() -> None:
+            if state["task"]:
+                state["task"].cancel()
+            if state["view"]:
+                state["view"].stop()
+
+        async def reroll(i: discord.Interaction) -> None:
+            stop_current()
+            state["options"] = fresh({s["name"] for s in state["options"]})
+            state["round"] += 1
+            view = start()
+            await i.response.edit_message(content=text(), view=view)
+            state["task"] = asyncio.create_task(close(view, state["options"]))
+
+        async def cancel(i: discord.Interaction) -> None:
+            stop_current()
+            await i.response.edit_message(
+                content=f"✖️ **Vote cancelled** by {i.user.display_name}.", view=None)
+
+        view = start()
+        await inter.response.send_message(text(), view=view)
+        msg = await inter.original_response()
+        state["task"] = asyncio.create_task(close(view, state["options"]))
 
     @app_commands.command(name="addspot", description="Add a place to the list")
     @app_commands.describe(name="Name of the place", kind="What kind of place",
