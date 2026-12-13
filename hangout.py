@@ -28,7 +28,7 @@ log = logging.getLogger("deadline-bot.hangout")
 
 # Bump this when DEFAULT_SPOTS changes: the built-in places get replaced,
 # places people added with /addspot are kept.
-SPOTS_VERSION = 3
+SPOTS_VERSION = 4
 
 # kind, name, tags   (list pulled from Google Maps around Limerick, Dec 2026)
 DEFAULT_SPOTS = [
@@ -153,6 +153,7 @@ DEFAULT_SPOTS = [
     ("pub", "The Tavern", "town music sports"),
     ("pub", "Woodfield Gastro Bar", "campus grub sports"),
     ("pub", "Phil Flannery's", "town grub sports"),
+    ("pub", "Gerry Power's", "town music late"),
 ]
 
 TAGS = sorted({t for _, _, tags in DEFAULT_SPOTS for t in tags.split()})
