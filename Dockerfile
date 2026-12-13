@@ -14,6 +14,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY bot.py deadlines.py ctf.py hangout.py football.py banner.py exams.json ./
+COPY images/ ./images/
 
 RUN groupadd --gid ${APP_GID} bot \
  && useradd --uid ${APP_UID} --gid ${APP_GID} --no-create-home --shell /usr/sbin/nologin bot \
