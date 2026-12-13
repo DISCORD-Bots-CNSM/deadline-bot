@@ -23,6 +23,7 @@ import os
 import random
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import io
 
@@ -82,6 +83,22 @@ WORST_REASONS = [
 
 # Prediction league points
 EXACT_PTS, RESULT_PTS = 3, 1
+
+# Your own pictures: drop .png/.jpg/.gif/.webp files into these folders on GitHub.
+#   images/loss/    one is posted with the roast when United lose
+#   images/united/  mixed in with the Animals of the grass banner on /united
+IMAGES = Path(__file__).resolve().parent / "images"
+PIC_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+
+def pics(folder: str) -> list[Path]:
+    d = IMAGES / folder
+    return sorted(p for p in d.iterdir() if p.suffix.lower() in PIC_TYPES) if d.is_dir() else []
+
+
+def pic_file(path: Path) -> discord.File:
+    return discord.File(path, filename="pic" + path.suffix.lower())
+
 
 _FB: "Football | None" = None  # set in setup(), used by the persistent predict button
 
@@ -404,7 +421,9 @@ class Football:
         else:
             await ch.send(embed=embed)
         if roast:
-            await ch.send(roast, allowed_mentions=discord.AllowedMentions(users=True))
+            loss_pics = pics("loss")
+            extra = {"file": pic_file(random.choice(loss_pics))} if loss_pics else {}
+            await ch.send(roast, allowed_mentions=discord.AllowedMentions(users=True), **extra)
 
     def table_embed(self) -> discord.Embed:
         month = self.now().strftime("%Y-%m")
@@ -484,6 +503,13 @@ def setup(client: discord.Client, store) -> Football:
                 return
         embed = fb.team_embed(team, c)
         if team == "united":
+            choices: list = ["banner"] + pics("united")
+            pick = random.choice(choices)
+            if pick != "banner":
+                f = pic_file(pick)
+                embed.set_image(url=f"attachment://{f.filename}")
+                await inter.followup.send(embed=embed, file=f)
+                return
             if fb.banner is None:
                 try:
                     from banner import united_banner
