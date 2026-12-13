@@ -2,6 +2,7 @@
 
 /eat        pick a random food place (reroll button)
 /coffee     pick a random cafe (Brandon approved)
+/pub        pick a random pub
 /hangout    3 random options, people vote with buttons, winner announced
 /addspot    add a place to the list
 /spots      show the list
@@ -27,7 +28,7 @@ log = logging.getLogger("deadline-bot.hangout")
 
 # Bump this when DEFAULT_SPOTS changes: the built-in places get replaced,
 # places people added with /addspot are kept.
-SPOTS_VERSION = 2
+SPOTS_VERSION = 3
 
 # kind, name, tags   (list pulled from Google Maps around Limerick, Dec 2026)
 DEFAULT_SPOTS = [
@@ -131,11 +132,33 @@ DEFAULT_SPOTS = [
     ("shop", "Smyths Toys Parkway", "parkway games"),
     ("shop", "The Gathering (board games)", "town games"),
     ("shop", "The Trading Post (cards & collectibles)", "town games"),
+    # --- pubs (top 20, Dec 2026) ---
+    ("pub", "The Locke Bar", "town grub music sports"),
+    ("pub", "Dolan's", "music grub late"),
+    ("pub", "JJ Bowles (Limerick's oldest pub)", "music sports"),
+    ("pub", "Mother Macs", "town"),
+    ("pub", "Nancy Blakes", "town late music sports"),
+    ("pub", "Jerry Flannery's", "town music sports"),
+    ("pub", "The Glen Tavern", "town grub music sports"),
+    ("pub", "The Old Quarter", "town grub music sports"),
+    ("pub", "Mickey Martin's", "town music sports"),
+    ("pub", "Tom Collins' Bar", "town"),
+    ("pub", "The Curragower", "grub music"),
+    ("pub", "The Horse and Hound", "grub sports"),
+    ("pub", "Flannery's Bar", "town music sports"),
+    ("pub", "The White House", "town music sports"),
+    ("pub", "The Commercial", "town music"),
+    ("pub", "Charlie Malone's", "music sports"),
+    ("pub", "Timmy Martins", "town sports"),
+    ("pub", "The Tavern", "town music sports"),
+    ("pub", "Woodfield Gastro Bar", "campus grub sports"),
+    ("pub", "Phil Flannery's", "town grub sports"),
 ]
 
 TAGS = sorted({t for _, _, tags in DEFAULT_SPOTS for t in tags.split()})
 KINDS = {"food": ("🍔", "Food"), "cafe": ("☕", "Cafés"),
-         "activity": ("🎳", "Things to do"), "shop": ("🛒", "Shops")}
+         "activity": ("🎳", "Things to do"), "shop": ("🛒", "Shops"),
+         "pub": ("🍺", "Pubs")}
 NUMBERS = ["1️⃣", "2️⃣", "3️⃣"]
 BRANDON = "Brandon will love this ☕"
 
@@ -281,6 +304,13 @@ def setup(client: discord.Client, store) -> None:
                          tag: app_commands.Choice[str] | None = None) -> None:
         await random_pick(inter, "cafe", tag.value if tag else None, "☕ Coffee at")
 
+    @app_commands.command(name="pub", description="Pick a pub for you 🍺")
+    @app_commands.describe(tag="Only pick pubs with this tag (town, music, sports, late...)")
+    @app_commands.choices(tag=TAG_CHOICES)
+    async def pub_cmd(inter: discord.Interaction,
+                      tag: app_commands.Choice[str] | None = None) -> None:
+        await random_pick(inter, "pub", tag.value if tag else None, "🍺 Pints at")
+
     @app_commands.command(name="hangout", description="Vote between 3 random places 🗳️")
     @app_commands.describe(kind="Food, cafés, things to do or shops (empty = anything)",
                            tag="Only places with this tag",
@@ -425,6 +455,6 @@ def setup(client: discord.Client, store) -> None:
         await inter.response.send_message(
             f"🚜 {driver.mention} is now the official Pallasgreen driver. No refunds.")
 
-    for cmd in (eat_cmd, coffee_cmd, hangout_cmd, addspot_cmd, spots_cmd,
+    for cmd in (eat_cmd, coffee_cmd, pub_cmd, hangout_cmd, addspot_cmd, spots_cmd,
                 removespot_cmd, setdriver_cmd):
         client.tree.add_command(cmd)
