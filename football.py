@@ -3,13 +3,14 @@
 /motor, /united       next match (with countdown) and last result
 /football table       this month's prediction league
 /football setchannel  post match alerts in this channel (server owner)
-/football setroast    who gets laughed at when United lose (server owner)
+/football setroast       who gets laughed at when United lose (server owner)
+/football setmotorroast  who gets laughed at when Motor Lublin lose (server owner)
 
 Alerts (in the football channel):
   - about 1 hour before kick-off
   - the final score once the match is finished
   - a "Predict the score" button on the 1-hour reminder (3 pts exact, 1 pt result)
-  - a United win streak counter (celebrates 5 in a row) and a roast when they lose
+  - a United win streak counter (celebrates 5 in a row) and a roast when United or Motor Lublin lose
 
 Data comes from TheSportsDB's free API (no account needed). Set SPORTSDB_KEY
 in the environment to use a different key.
@@ -67,10 +68,21 @@ ROAST_LINES = [
     "tell us again how this is the season 🤣",
     "it's ok, there's always next season. and the one after that. 🫠",
 ]
+MOTOR_ROAST_LINES = [
+    "engine stalled again? 🚗💨",
+    "called Motor Lublin and still couldn't get out of first gear 💀",
+    "check engine light has been on all season 🔧🤡",
+    "relegation zone is looking mighty cosy 📉🤣",
+    "even Manchester United wouldn't lose like that... okay maybe they would, still embarrassing 😭",
+    "time to call a mechanic, this club is broken down on the hard shoulder 🛠️🫠",
+]
 
-# "Worst player" award after a United loss or draw. Pure banter, no real ratings.
+# "Worst player" award after a loss or draw. Pure banter, no real ratings.
 WORST_PLAYERS = [("Dalot", 3), ("Maguire", 3), ("Bruno Fernandes", 3), ("the goalkeeper", 1),
                  ("the manager", 1), ("the kit man", 0.3)]
+MOTOR_WORST_PLAYERS = [("the entire back four", 3), ("the striker who forgot where the goal is", 3),
+                       ("the midfielder hiding from the ball", 3), ("the goalkeeper", 2),
+                       ("the manager", 1.5), ("the team bus driver", 0.5)]
 WORST_REASONS = [
     "lost the ball more times than he touched it",
     "was spotted defending in the wrong postcode",
@@ -85,8 +97,9 @@ WORST_REASONS = [
 EXACT_PTS, RESULT_PTS = 3, 1
 
 # Your own pictures: drop .png/.jpg/.gif/.webp files into these folders on GitHub.
-#   images/loss/    one is posted with the roast when United lose
-#   images/united/  mixed in with the Animals of the grass banner on /united
+#   images/loss/        one is posted with the roast when United lose
+#   images/motor_loss/  one is posted with the roast when Motor Lublin lose
+#   images/united/      mixed in with the Animals of the grass banner on /united
 IMAGES = Path(__file__).resolve().parent / "images"
 PIC_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
@@ -171,8 +184,9 @@ def ts(dt: datetime, style: str) -> str:
     return f"<t:{int(dt.timestamp())}:{style}>"  # shows in each person's own timezone
 
 
-def worst_player() -> str:
-    names, weights = zip(*WORST_PLAYERS)
+def worst_player(team: str = "united") -> str:
+    pool = MOTOR_WORST_PLAYERS if team == "motor" else WORST_PLAYERS
+    names, weights = zip(*pool)
     who = random.choices(names, weights=weights)[0]
     rating = random.choice([1.8, 2.4, 2.9, 3.1, 3.3, 3.6, 3.9])
     return f"🗑️ **Worst player:** {who} — **{rating}/10**, {random.choice(WORST_REASONS)}."
@@ -241,7 +255,7 @@ class Football:
         self.banner: bytes | None = None
         self.d = store.data.setdefault("football", {})
         for k, v in {"channel": None, "cache": {}, "watch": {}, "sent": {}, "preds": {},
-                     "table": {}, "streak": 0, "roast": ROAST_DEFAULT}.items():
+                     "table": {}, "streak": 0, "roast": ROAST_DEFAULT, "motor_roast": None}.items():
             self.d.setdefault(k, v)
 
     @staticmethod
@@ -383,6 +397,12 @@ class Football:
         embed = self.ft_embed(team, ev)
         file = None
         roast = None
+        if team == "motor" and r != "W":
+            embed.add_field(name="\u200b", value=worst_player("motor"), inline=False)
+            if r == "L":
+                who = f"<@{self.d['motor_roast']}>" if self.d.get("motor_roast") else "Motor Lublin fans"
+                roast = (f"{random.choice(LAUGHS)}\nMotor Lublin lost **{ev['hs']}–{ev['as']}**"
+                         f"\n{who} {random.choice(MOTOR_ROAST_LINES)}")
         if team == "united":
             before = self.d["streak"]
             if r == "W":
@@ -403,7 +423,7 @@ class Football:
                                     inline=False)
             else:
                 self.d["streak"] = 0
-                embed.add_field(name="\u200b", value=worst_player(), inline=False)
+                embed.add_field(name="\u200b", value=worst_player("united"), inline=False)
                 if before:
                     embed.add_field(name="🔥 Win streak", value=f"Dead at {before}. ⬜⬜⬜⬜⬜", inline=False)
                 if r == "L":
@@ -421,7 +441,7 @@ class Football:
         else:
             await ch.send(embed=embed)
         if roast:
-            loss_pics = pics("loss")
+            loss_pics = pics("loss" if team == "united" else "motor_loss")
             extra = {"file": pic_file(random.choice(loss_pics))} if loss_pics else {}
             await ch.send(roast, allowed_mentions=discord.AllowedMentions(users=True), **extra)
 
@@ -559,6 +579,17 @@ def setup(client: discord.Client, store) -> Football:
         fb.d["roast"] = user.id
         fb.store.save()
         await inter.response.send_message(f"😈 {user.mention} will now be roasted every time United lose.",
+                                          allowed_mentions=discord.AllowedMentions.none())
+
+    @group.command(name="setmotorroast", description="Who gets laughed at when Motor Lublin lose (owner only)")
+    @app_commands.describe(user="The Motor Lublin fan to roast")
+    async def setmotorroast_cmd(inter: discord.Interaction, user: discord.User) -> None:
+        if inter.guild is None or inter.user.id != inter.guild.owner_id:
+            await inter.response.send_message("🔒 Server owner only.", ephemeral=True)
+            return
+        fb.d["motor_roast"] = user.id
+        fb.store.save()
+        await inter.response.send_message(f"😈 {user.mention} will now be roasted every time Motor Lublin lose.",
                                           allowed_mentions=discord.AllowedMentions.none())
 
     client.add_dynamic_items(PredictButton)
