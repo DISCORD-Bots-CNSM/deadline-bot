@@ -6,6 +6,8 @@ What it can see from inside the container:
   * CPU, RAM and the host's uptime (psutil reads the host's /proc).
   * Free space on the bot's data folder (the dataset it is mounted from).
 
+Also has /speedtest (download and upload speed only).
+
 Optional TrueNAS API (set TRUENAS_URL and TRUENAS_API_KEY in .env) adds:
   * Pool health (ONLINE / DEGRADED ...).
   * TrueNAS's own active alerts, which already cover hot drives, failing
@@ -41,6 +43,14 @@ DATA_PATH = os.environ.get("SYSMON_DISK_PATH", "/data")
 ALERT_LEVELS = {"WARNING", "ERROR", "CRITICAL", "ALERT", "EMERGENCY"}
 MAX_ALERT_TEXT = 300
 
+SPEED_DOWN_URL = "https://speed.cloudflare.com/__down?bytes={n}"
+SPEED_UP_URL = "https://speed.cloudflare.com/__up"
+SPEED_STREAMS = 4
+SPEED_DOWN_BYTES = 25_000_000     # per stream
+SPEED_UP_BYTES = 8_000_000        # per stream
+SPEED_PHASE_TIMEOUT = 20          # seconds, per direction
+SPEED_COOLDOWN = 120              # seconds between real tests
+
 _STARTED = time.monotonic()
 
 
@@ -71,6 +81,11 @@ def fmt_bytes(n: float) -> str:
 def bar(pct: float, width: int = 10) -> str:
     filled = round(max(0.0, min(100.0, pct)) / 100 * width)
     return "█" * filled + "░" * (width - filled)
+
+
+def mbps(nbytes: int, seconds: float) -> float:
+    """Bytes moved in `seconds` -> megabits per second."""
+    return nbytes * 8 / seconds / 1_000_000 if seconds > 0 else 0.0
 
 
 def is_cooked(snap: dict) -> bool:
@@ -158,6 +173,43 @@ async def take_snapshot(truenas: TrueNAS) -> dict:
     snap = await asyncio.to_thread(local_snapshot)
     await truenas.fill(snap)
     return snap
+
+
+# --------------------------------------------------------------- speed test
+async def _run_streams(make_coro) -> tuple[int, float]:
+    """Run SPEED_STREAMS transfers at once; returns (bytes moved, seconds)."""
+    started = time.monotonic()
+    results = await asyncio.wait_for(
+        asyncio.gather(*(make_coro() for _ in range(SPEED_STREAMS))),
+        timeout=SPEED_PHASE_TIMEOUT)
+    return sum(results), time.monotonic() - started
+
+
+async def run_speedtest() -> tuple[float, float]:
+    """(download Mbps, upload Mbps) measured against Cloudflare's test files.
+    Only the two speeds are returned: nothing about the network is kept."""
+    timeout = aiohttp.ClientTimeout(total=SPEED_PHASE_TIMEOUT + 5)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async def down() -> int:
+            total = 0
+            url = SPEED_DOWN_URL.format(n=SPEED_DOWN_BYTES)
+            async with session.get(url) as resp:
+                resp.raise_for_status()
+                async for chunk in resp.content.iter_chunked(64 * 1024):
+                    total += len(chunk)
+            return total
+
+        payload = bytes(SPEED_UP_BYTES)
+
+        async def up() -> int:
+            async with session.post(SPEED_UP_URL, data=payload) as resp:
+                resp.raise_for_status()
+                await resp.read()
+            return len(payload)
+
+        down_bytes, down_secs = await _run_streams(down)
+        up_bytes, up_secs = await _run_streams(up)
+    return mbps(down_bytes, down_secs), mbps(up_bytes, up_secs)
 
 
 # ------------------------------------------------------------------- alerts
@@ -275,6 +327,37 @@ def setup(client: discord.Client, store) -> None:
     client.tree.add_command(server_cmd)
     client.tree.add_command(uptime_cmd)
     client.tree.add_command(alerts_cmd)
+
+    speed = {"lock": asyncio.Lock(), "at": 0.0, "result": None}
+
+    @app_commands.command(name="speedtest", description="Test the NAS's internet speed 🚀")
+    async def speedtest_cmd(inter: discord.Interaction) -> None:
+        if speed["lock"].locked():
+            await inter.response.send_message(
+                "⏳ A speed test is already running, try again in a moment.",
+                ephemeral=True)
+            return
+        await inter.response.defer()
+        async with speed["lock"]:
+            age = time.monotonic() - speed["at"]
+            cached = speed["result"] is not None and age < SPEED_COOLDOWN
+            if not cached:
+                try:
+                    speed["result"] = await run_speedtest()
+                    speed["at"] = time.monotonic()
+                    age = 0.0
+                except Exception as exc:
+                    log.warning("Speed test failed: %s", exc)
+                    await inter.followup.send("😵 The speed test failed. Try again later.")
+                    return
+        down, up = speed["result"]
+        note = (f"\n-# Result from {fmt_duration(age)} ago (one fresh test every "
+                f"{SPEED_COOLDOWN // 60} min)") if cached else ""
+        await inter.followup.send(
+            f"🚀 **Speed test**\n⬇️ Download: **{down:.0f} Mbps**\n"
+            f"⬆️ Upload: **{up:.0f} Mbps**{note}")
+
+    client.tree.add_command(speedtest_cmd)
 
     async def tick() -> None:
         snap = await take_snapshot(truenas)
