@@ -15,6 +15,9 @@ when a due date moves, and lets anyone add deadlines that aren't on Moodle.
 | `/deadline refresh` | Check Moodle right now |
 | `/quote` | Submit your quote of the day |
 | `/freedom` | Countdown to the end of exams |
+| `/server` | NAS status: CPU, RAM, storage, uptime and (optionally) pool health |
+| `/uptime` | How long the bot and the NAS have been up |
+| `/serveralerts on/off` | Owner only: post NAS alerts (full disk, degraded pool, TrueNAS alerts) in this channel |
 
 Moodle is checked every 3 hours. Reminders are posted once each; if the bot
 was offline when a reminder was due, it posts it as soon as it's back. Reminder
@@ -113,10 +116,14 @@ On Windows, a simple option is Task Scheduler → "At log on" → run
 | `TIMEZONE` | `Europe/Dublin` | Time zone for dates |
 | `DATA_FILE` | `data.json` | Where added deadlines and sent reminders are saved |
 | `EXAMS_FILE` | `exams.json` | JSON file containing the editable exam timetable |
+| `TRUENAS_URL`, `TRUENAS_API_KEY` | empty | Optional. Adds pool health and TrueNAS alerts to `/server` and `/serveralerts`. A read-only API key is enough |
+| `TRUENAS_VERIFY_TLS` | `true` | Set `false` only for a self-signed certificate |
+| `DISK_ALERT_PCT`, `MEM_ALERT_PCT` | `90`, `95` | Alert when bot storage or RAM pass these |
 
 ## Files
 
 - `bot.py`: Discord side (commands, posting)
+- `sysmon.py`: `/server`, `/uptime` and NAS alerts
 - `deadlines.py`: Moodle parsing and reminder logic
 - `exams.json`: exam timetable; edit this file to update exam dates, times, or rooms
 - `data.json`: created automatically; back it up if you move hosts

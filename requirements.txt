@@ -4,3 +4,4 @@ aiohttp>=3.9
 python-dotenv>=1.0
 tzdata
 pillow>=10.1
+psutil>=5.9
