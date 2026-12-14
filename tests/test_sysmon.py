@@ -30,6 +30,12 @@ class FormatTests(unittest.TestCase):
         self.assertTrue(sysmon.is_cooked(snap(load_per_core=2.0)))
 
 
+class SpeedTests(unittest.TestCase):
+    def test_mbps(self):
+        self.assertEqual(sysmon.mbps(12_500_000, 1.0), 100.0)
+        self.assertEqual(sysmon.mbps(1000, 0), 0.0)
+
+
 class ProblemTests(unittest.TestCase):
     def test_healthy_has_no_problems(self):
         self.assertEqual(sysmon.find_problems(snap()), {})

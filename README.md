@@ -16,6 +16,7 @@ when a due date moves, and lets anyone add deadlines that aren't on Moodle.
 | `/quote` | Submit your quote of the day |
 | `/freedom` | Countdown to the end of exams |
 | `/server` | NAS status: CPU, RAM, storage, uptime and (optionally) pool health |
+| `/speedtest` | Download and upload speed of the NAS's internet connection (nothing else is shown) |
 | `/uptime` | How long the bot and the NAS have been up |
 | `/serveralerts on/off` | Owner only: post NAS alerts (full disk, degraded pool, TrueNAS alerts) in this channel |
 
