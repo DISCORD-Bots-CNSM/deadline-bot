@@ -28,6 +28,7 @@ import ctf
 import hangout
 import football
 import sysmon
+import helpmenu
 from deadlines import (Deadline, Store, deadlines_to_ical, due_reminders,
                        find_moved, load_exams, parse_due, parse_moodle_ical,
                        personal_reminders_due, prune)
@@ -106,6 +107,7 @@ class DeadlineBot(discord.Client):
         hangout.setup(self, STORE)  # /eat /hangout /addspot (hangout.py)
         football.setup(self, STORE)  # /motor /united + match alerts (football.py)
         sysmon.setup(self, STORE)  # /server /uptime + NAS alerts (sysmon.py)
+        helpmenu.setup(self)  # /help + hides owner toggles (helpmenu.py)
         synced = await self.tree.sync()
         log.info("%d commands synced", len(synced))
         check_loop.start()

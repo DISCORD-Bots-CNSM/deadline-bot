@@ -13,7 +13,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY bot.py deadlines.py ctf.py hangout.py football.py sysmon.py banner.py exams.json ./
+COPY bot.py deadlines.py ctf.py hangout.py football.py sysmon.py helpmenu.py banner.py exams.json ./
 COPY images/ ./images/
 
 RUN groupadd --gid ${APP_GID} bot \
