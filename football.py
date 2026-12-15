@@ -33,6 +33,8 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
+import standings
+
 log = logging.getLogger("deadline-bot.football")
 
 API = f"https://www.thesportsdb.com/api/v1/json/{os.environ.get('SPORTSDB_KEY', '123')}/"
@@ -596,6 +598,7 @@ def setup(client: discord.Client, store) -> Football:
     client.tree.add_command(motor_cmd)
     client.tree.add_command(united_cmd)
     client.tree.add_command(group)
+    standings.setup(client, TEAMS)
 
     @tasks.loop(minutes=5)
     async def loop() -> None:
