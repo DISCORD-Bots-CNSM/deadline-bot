@@ -101,6 +101,7 @@ EXACT_PTS, RESULT_PTS = 3, 1
 # Your own pictures: drop .png/.jpg/.gif/.webp files into these folders on GitHub.
 #   images/loss/        one is posted with the roast when United lose
 #   images/motor_loss/  one is posted with the roast when Motor Lublin lose
+#   images/motor/       match artwork for /motor
 #   images/united/      mixed in with the Animals of the grass banner on /united
 IMAGES = Path(__file__).resolve().parent / "images"
 PIC_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
@@ -524,14 +525,19 @@ def setup(client: discord.Client, store) -> Football:
                 await inter.followup.send("⚠️ Couldn't reach the football data right now. Try again later.")
                 return
         embed = fb.team_embed(team, c)
+        if not inter.app_permissions.attach_files:
+            await inter.followup.send(embed=embed)
+            return
+        choices: list[Path | None] = list(pics(team))
         if team == "united":
-            choices: list = ["banner"] + pics("united")
-            pick = random.choice(choices)
-            if pick != "banner":
-                f = pic_file(pick)
-                embed.set_image(url=f"attachment://{f.filename}")
-                await inter.followup.send(embed=embed, file=f)
-                return
+            choices.insert(0, None)  # Keep the generated banner in United's rotation.
+        pick = random.choice(choices) if choices else None
+        if pick is not None:
+            f = pic_file(pick)
+            embed.set_image(url=f"attachment://{f.filename}")
+            await inter.followup.send(embed=embed, file=f)
+            return
+        if team == "united":
             if fb.banner is None:
                 try:
                     from banner import united_banner
