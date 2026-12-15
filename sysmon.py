@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import shutil
 import time
@@ -49,7 +50,6 @@ SPEED_STREAMS = 4
 SPEED_DOWN_BYTES = 25_000_000     # per stream
 SPEED_UP_BYTES = 8_000_000        # per stream
 SPEED_PHASE_TIMEOUT = 20          # seconds, per direction
-SPEED_COOLDOWN = 120              # seconds between real tests
 
 _STARTED = time.monotonic()
 
@@ -328,34 +328,57 @@ def setup(client: discord.Client, store) -> None:
     client.tree.add_command(uptime_cmd)
     client.tree.add_command(alerts_cmd)
 
-    speed = {"lock": asyncio.Lock(), "at": 0.0, "result": None}
+    # One connection shared by all users and guilds. Read after load_dotenv().
+    try:
+        cooldown = int(os.getenv("SPEEDTEST_COOLDOWN_MINUTES", "10")) * 60
+        if cooldown <= 0:
+            raise ValueError
+    except ValueError:
+        log.warning("Invalid SPEEDTEST_COOLDOWN_MINUTES, using 10 minutes")
+        cooldown = 600
+    speed_lock = asyncio.Lock()
+    next_test = 0.0
+    last_result = None
 
     @app_commands.command(name="speedtest", description="Test the NAS's internet speed 🚀")
     async def speedtest_cmd(inter: discord.Interaction) -> None:
-        if speed["lock"].locked():
+        nonlocal next_test, last_result
+        if speed_lock.locked():
             await inter.response.send_message(
-                "⏳ A speed test is already running, try again in a moment.",
-                ephemeral=True)
+                "⏳ A speed test is already running.", ephemeral=True)
             return
-        await inter.response.defer()
-        async with speed["lock"]:
-            age = time.monotonic() - speed["at"]
-            cached = speed["result"] is not None and age < SPEED_COOLDOWN
-            if not cached:
-                try:
-                    speed["result"] = await run_speedtest()
-                    speed["at"] = time.monotonic()
-                    age = 0.0
-                except Exception as exc:
-                    log.warning("Speed test failed: %s", exc)
-                    await inter.followup.send("😵 The speed test failed. Try again later.")
-                    return
-        down, up = speed["result"]
-        note = (f"\n-# Result from {fmt_duration(age)} ago (one fresh test every "
-                f"{SPEED_COOLDOWN // 60} min)") if cached else ""
+
+        remaining = math.ceil(next_test - time.monotonic())
+        if remaining > 0:
+            minutes, seconds = divmod(remaining, 60)
+            msg = f"⏳ Next speed test available in **{minutes}m {seconds:02d}s**."
+            if last_result is not None:
+                down, up = last_result
+                msg += (f"\nLast result: ⬇️ **{down:.0f} Mbps** down, "
+                        f"⬆️ **{up:.0f} Mbps** up.")
+            await inter.response.send_message(msg, ephemeral=True)
+            return
+
+        # Acquire before the first await so simultaneous commands cannot queue.
+        async with speed_lock:
+            await inter.response.defer()
+            try:
+                last_result = await run_speedtest()
+            except Exception as exc:
+                last_result = None
+                log.warning("Speed test failed: %s", exc)
+            finally:
+                # A failed test can still consume bandwidth.
+                next_test = time.monotonic() + cooldown
+
+        if last_result is None:
+            await inter.followup.send(
+                f"😵 The speed test failed. Try again in {cooldown // 60} min.")
+            return
+        down, up = last_result
         await inter.followup.send(
             f"🚀 **Speed test**\n⬇️ Download: **{down:.0f} Mbps**\n"
-            f"⬆️ Upload: **{up:.0f} Mbps**{note}")
+            f"⬆️ Upload: **{up:.0f} Mbps**")
 
     client.tree.add_command(speedtest_cmd)
 

@@ -16,7 +16,7 @@ when a due date moves, and lets anyone add deadlines that aren't on Moodle.
 | `/quote` | Submit your quote of the day |
 | `/freedom` | Countdown to the end of exams |
 | `/server` | NAS status: CPU, RAM, storage, uptime and (optionally) pool health |
-| `/speedtest` | Download and upload speed of the NAS's internet connection (nothing else is shown) |
+| `/speedtest` | Download and upload speed of the NAS's internet connection (shared 10-minute cooldown after each attempt) |
 | `/uptime` | How long the bot and the NAS have been up |
 | `/serveralerts on/off` | Owner only: post NAS alerts (full disk, degraded pool, TrueNAS alerts) in this channel |
 
@@ -119,6 +119,7 @@ On Windows, a simple option is Task Scheduler → "At log on" → run
 | `EXAMS_FILE` | `exams.json` | JSON file containing the editable exam timetable |
 | `TRUENAS_URL`, `TRUENAS_API_KEY` | empty | Optional. Adds pool health and TrueNAS alerts to `/server` and `/serveralerts`. A read-only API key is enough |
 | `TRUENAS_VERIFY_TLS` | `true` | Set `false` only for a self-signed certificate |
+| `SPEEDTEST_COOLDOWN_MINUTES` | `10` | Minutes after a successful or failed test before anyone can start another. Positive whole numbers only. Repeat requests get a private reply with the time remaining and any cached result. Restarting the bot resets the timer. |
 | `DISK_ALERT_PCT`, `MEM_ALERT_PCT` | `90`, `95` | Alert when bot storage or RAM pass these |
 
 ## Files
