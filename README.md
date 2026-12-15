@@ -13,6 +13,8 @@ when a due date moves, and lets anyone add deadlines that aren't on Moodle.
 | `/deadline digest enable` | Get a daily DM with your next 7 days |
 | `/deadline export` | Download an `.ics` file for your upcoming deadlines |
 | `/deadline refresh` | Check Moodle right now |
+| `/premierleague` | Premier League standings with Manchester United in red |
+| `/ekstraklasa` | Ekstraklasa standings with Motor Lublin in yellow |
 | `/quote` | Submit your quote of the day |
 | `/freedom` | Countdown to the end of exams |
 | `/server` | NAS status: CPU, RAM, storage, uptime and (optionally) pool health |
@@ -134,6 +136,17 @@ On Windows, a simple option is Task Scheduler → "At log on" → run
 subscription feed. Import the file into a calendar app and export it again
 after dates change. Each user's completed deadlines are left out of their
 private filters, personal alerts, digest, and calendar export.
+
+## League tables
+
+Both commands read the current English Wikipedia season table on demand and cache it
+for 30 minutes. Scores can lag behind matches. If a refresh fails, the bot labels
+cached results up to a day old. Seasons switch in July. No extra API key is needed.
+`/football table` remains the prediction leaderboard.
+
+For full-colour rows, allow **Attach Files** and **Embed Links**. Docker includes
+DejaVu Sans. For plain Python, install DejaVu Sans regular and bold or use the
+automatic text fallback with red and yellow markers.
 
 ## Development & deployment
 

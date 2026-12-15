@@ -12,7 +12,7 @@ from discord import app_commands
 SECTIONS = [
     ("college", "📚 College", ["deadline", "exams", "freedom", "cooked", "excuse", "quote"]),
     ("places", "🍔 Places to go", ["hangout", "eat", "coffee", "pub", "spots", "addspot", "removespot"]),
-    ("football", "⚽ Football", ["united", "motor", "football"]),
+    ("football", "⚽ Football", ["united", "motor", "premierleague", "ekstraklasa", "football"]),
     ("ctf", "🚩 CTF", ["ctf", "solve"]),
     ("server", "🖥️ Server", ["server", "uptime", "speedtest"]),
     ("help", "❓ Help", ["help"]),
