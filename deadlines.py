@@ -19,6 +19,20 @@ from icalendar import Calendar, Event
 
 log = logging.getLogger("deadline-bot")
 
+# The bot works in Irish time only (GMT in winter, IST in summer).
+IRISH_TZ = ZoneInfo("Europe/Dublin")
+
+
+def irish_time(dt: datetime, style: str = "F") -> str:
+    """Show a moment as Irish time text. Discord's <t:..> tags render in each
+    viewer's own timezone, which would be wrong for people abroad.
+    style: "F" Fri 18 Dec 2026, 23:59 GMT | "f" 18 Dec 2026, 23:59 GMT | "t" 23:59"""
+    local = dt.astimezone(IRISH_TZ)
+    if style == "t":
+        return f"{local:%H:%M}"
+    day = f"{local:%a %d %b %Y}" if style == "F" else f"{local:%d %b %Y}"
+    return f"{day}, {local:%H:%M} {local.tzname()}"
+
 # Reminders go out at this time of day, N days before the due date, instead
 # of at the due time itself (a 23:59 deadline would otherwise remind at midnight).
 REMINDER_AT = time(9, 0)

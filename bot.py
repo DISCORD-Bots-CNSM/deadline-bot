@@ -16,7 +16,6 @@ import random
 import re
 from datetime import datetime, time, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import aiohttp
 import discord
@@ -29,7 +28,7 @@ import hangout
 import football
 import sysmon
 import helpmenu
-from deadlines import (Deadline, Store, deadlines_to_ical, find_moved,
+from deadlines import (IRISH_TZ, Deadline, Store, irish_time, deadlines_to_ical, find_moved,
                        load_exams, parse_due, parse_moodle_ical,
                        pending_reminders, personal_reminders_due, prune)
 
@@ -43,7 +42,7 @@ CHANNEL_ID = int(os.environ["CHANNEL_ID"])
 MOODLE_URL = os.environ.get("MOODLE_ICAL_URL", "").strip()
 REMINDER_DAYS = [int(x) for x in os.environ.get("REMINDER_DAYS", "7").split(",")]
 CHECK_HOURS = float(os.environ.get("CHECK_INTERVAL_HOURS", "3"))
-TZ = ZoneInfo(os.environ.get("TIMEZONE", "Europe/Dublin"))
+TZ = IRISH_TZ  # Irish time only; not configurable
 # Time of day the "N days before" reminders go out, e.g. REMINDER_TIME=09:00
 _hour, _, _minute = os.environ.get("REMINDER_TIME", "09:00").partition(":")
 REMINDER_AT = time(int(_hour), int(_minute or 0))
@@ -177,7 +176,7 @@ class DeadlineAction(discord.ui.DynamicItem[discord.ui.Button],
         until = datetime.now(TZ) + timedelta(days=self.days or 1)
         STORE.snooze(interaction.user.id, deadline.uid, until)
         await interaction.response.send_message(
-            f"⏰ Snoozed **{deadline.title}** until <t:{int(until.timestamp())}:F>.",
+            f"⏰ Snoozed **{deadline.title}** until {irish_time(until)}.",
             ephemeral=True)
 
 
@@ -235,7 +234,7 @@ def describe(d: Deadline) -> str:
     course = f" · {d.course}" if d.course else ""
     tag = f" ✍️ `#{short_id(d)}`" if d.source == "manual" else ""
     verb = "Starts" if d.source == "exam" else "Due"
-    return f"**{d.title}**{tag}{course}\n{verb} <t:{d.unix}:F> (<t:{d.unix}:R>)"
+    return f"**{d.title}**{tag}{course}\n{verb} {irish_time(d.due)} (<t:{d.unix}:R>)"
 
 
 def reminder_embed(d: Deadline, days: int) -> discord.Embed:
@@ -519,7 +518,7 @@ async def _run_check() -> None:
             for d, old in moved:
                 ok = await deliver(ch, [], embed=discord.Embed(
                     title="📅 Deadline moved",
-                    description=f"{describe(d)}\nWas: <t:{int(old.timestamp())}:F>",
+                    description=f"{describe(d)}\nWas: {irish_time(old)}",
                     colour=discord.Colour.blue()))
                 if not ok:
                     STORE.data["known"][d.uid] = old.isoformat()
@@ -887,7 +886,7 @@ async def digest_enable_cmd(inter: discord.Interaction) -> None:
     STORE.set_user_digest(inter.user.id, True)
     await inter.response.send_message(
         f"✅ Daily digest enabled. It arrives around {DIGEST_AT:%H:%M} "
-        f"{TZ.key} with deadlines due in the next 7 days.",
+        "Irish time with deadlines due in the next 7 days.",
         ephemeral=True)
 
 
@@ -902,7 +901,7 @@ async def digest_status_cmd(inter: discord.Interaction) -> None:
     enabled = STORE.user_settings(inter.user.id).get("digest")
     await inter.response.send_message(
         f"Daily digest: **{'on' if enabled else 'off'}** "
-        f"(around {DIGEST_AT:%H:%M} {TZ.key}).",
+        f"(around {DIGEST_AT:%H:%M} Irish time).",
         ephemeral=True)
 
 
@@ -989,7 +988,7 @@ def exams_embed(now: datetime | None = None,
             lines.append(f"~~{exam['name']}~~ ✅")
             continue
         lines.append(f"**{exam['name']}** · {exam['code']}\n"
-                     f"<t:{d.unix}:F> – {exam['end']} · {exam['room']}\n"
+                     f"{irish_time(d.due)} – {exam['end']} · {exam['room']}\n"
                      f"Starts <t:{d.unix}:R>")
     e = discord.Embed(title=title, description="\n\n".join(lines),
                       colour=discord.Colour.purple())
@@ -1075,7 +1074,7 @@ def freedom_embed(now: datetime | None = None) -> discord.Embed:
     t = int(last_end.timestamp())
     bar = "🟩" * done + "⬜" * (len(windows) - done)
     nxt = next((w for w in sorted(windows, key=lambda w: w[2]) if w[3] > now), None)
-    lines = [f"Freedom <t:{t}:R>, when **{last_name}** ends (<t:{t}:f>)",
+    lines = [f"Freedom <t:{t}:R>, when **{last_name}** ends ({irish_time(last_end, 'f')})",
              "", f"{bar} {done}/{len(windows)} exams done"]
     if nxt and nxt[0] != last_name:
         lines.append(f"Next: **{nxt[0]}** <t:{int(nxt[2].timestamp())}:R>")
