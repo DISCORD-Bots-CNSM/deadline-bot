@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # Match the dataset owner (adam_nix / libvirt-qemu) so ./data stays writable
 # by the container and editable over SMB.
