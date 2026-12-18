@@ -115,6 +115,8 @@ On Windows, a simple option is Task Scheduler → "At log on" → run
 | Setting | Default | Meaning |
 |---|---|---|
 | `REMINDER_DAYS` | `7` | Days before to remind. `7,1` adds a "due tomorrow" one |
+| `REMINDER_TIME` | `09:00` | Time of day reminders are posted (in `TIMEZONE`) |
+| `QUOTE_WEEKENDS` | `1` | Set to `0` to skip the daily quote on Saturday and Sunday |
 | `CHECK_INTERVAL_HOURS` | `3` | How often to check Moodle |
 | `TIMEZONE` | `Europe/Dublin` | Time zone for dates |
 | `DATA_FILE` | `data.json` | Where added deadlines and sent reminders are saved |

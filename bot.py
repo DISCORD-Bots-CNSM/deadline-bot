@@ -29,9 +29,9 @@ import hangout
 import football
 import sysmon
 import helpmenu
-from deadlines import (Deadline, Store, deadlines_to_ical, due_reminders,
-                       find_moved, load_exams, parse_due, parse_moodle_ical,
-                       personal_reminders_due, prune)
+from deadlines import (Deadline, Store, deadlines_to_ical, find_moved,
+                       load_exams, parse_due, parse_moodle_ical,
+                       pending_reminders, personal_reminders_due, prune)
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO,
@@ -44,6 +44,12 @@ MOODLE_URL = os.environ.get("MOODLE_ICAL_URL", "").strip()
 REMINDER_DAYS = [int(x) for x in os.environ.get("REMINDER_DAYS", "7").split(",")]
 CHECK_HOURS = float(os.environ.get("CHECK_INTERVAL_HOURS", "3"))
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "Europe/Dublin"))
+# Time of day the "N days before" reminders go out, e.g. REMINDER_TIME=09:00
+_hour, _, _minute = os.environ.get("REMINDER_TIME", "09:00").partition(":")
+REMINDER_AT = time(int(_hour), int(_minute or 0))
+# Set QUOTE_WEEKENDS=0 to skip the daily quote prompt/post on Saturday and Sunday
+QUOTE_WEEKENDS = os.environ.get("QUOTE_WEEKENDS", "1").strip().lower() not in (
+    "0", "false", "no", "off")
 STORE = Store(Path(os.environ.get("DATA_FILE", "data.json")))
 EXAMS = load_exams(Path(os.environ.get("EXAMS_FILE", "exams.json")))
 
@@ -359,11 +365,15 @@ def cooked_embed(now: datetime | None = None, title: str = "🔥 Cooked meter"
 
 # --------------------------------------------------------------- main loop
 
-def _mark(key: str) -> bool:
-    """Remember a one-off post. Returns False if it was already sent."""
-    if key in STORE.data["sent"]:
+async def deliver(ch: discord.abc.Messageable, keys: list[str], **kwargs) -> bool:
+    """Post a message and only then remember it as sent, so a failed post is
+    retried on the next check instead of being lost."""
+    try:
+        await ch.send(**kwargs)
+    except discord.DiscordException as e:
+        log.warning("Couldn't post notification (will retry): %s", e)
         return False
-    STORE.data["sent"].append(key)
+    STORE.mark_sent(keys)
     return True
 
 
@@ -385,6 +395,8 @@ async def send_due_quotes(now: datetime) -> None:
     async with quote_schedule_lock:
         if not STORE.data.get("quotes_enabled", True):
             return  # turned off with /dailyquote
+        if not QUOTE_WEEKENDS and now.weekday() >= 5:
+            return
         prompt_key = f"quote-prompt|{now.date().isoformat()}|v1"
         post_key = f"quote-post|{now.date().isoformat()}|v1"
         current_time = now.time()
@@ -406,7 +418,7 @@ async def send_due_quotes(now: datetime) -> None:
                 "at 1pm.",
                 allowed_mentions=discord.AllowedMentions(
                     everyone=True, users=False, roles=False))
-            _mark(prompt_key)
+            STORE.mark_sent([prompt_key])
             STORE.save()
         if post:
             quotes = STORE.quotes_for_day(now.date())
@@ -421,57 +433,77 @@ async def send_due_quotes(now: datetime) -> None:
                     embed=embed, allowed_mentions=discord.AllowedMentions.none())
             else:
                 await ch.send("No quotes were submitted today.")
-            _mark(post_key)
+            STORE.mark_sent([post_key])
             STORE.save()
 
 
+check_lock = asyncio.Lock()
+
+
 async def run_check() -> None:
+    # The 15-minute loop and /deadline refresh must not run at the same time
+    async with check_lock:
+        await _run_check()
+
+
+async def _run_check() -> None:
     now = datetime.now(TZ)
     if last_fetch is None or now - last_fetch >= timedelta(hours=CHECK_HOURS):
         await fetch_moodle()
 
     deadlines = all_deadlines()
     moved = find_moved(deadlines, STORE, now)
-    reminders = due_reminders([d for d in deadlines if d.source != "exam"],
-                              STORE, now, REMINDER_DAYS)
-    exam_reminders = due_reminders([d for d in deadlines if d.source == "exam"],
-                                   STORE, now, EXAM_REMINDER_DAYS)
+    reminders = pending_reminders([d for d in deadlines if d.source != "exam"],
+                                  STORE, now, REMINDER_DAYS, REMINDER_AT)
+    exam_reminders = pending_reminders([d for d in deadlines if d.source == "exam"],
+                                       STORE, now, EXAM_REMINDER_DAYS, REMINDER_AT)
     # First time this timetable is seen: post it once instead of one reminder
-    # per exam (the reminders above are already marked as sent).
+    # per exam (those reminders are marked sent together with the timetable).
     exams = exam_deadlines()
-    announce = bool(exams) and _mark(
-        f"exams-announced|{exams[0].due.isoformat()}|v1")
+    announce_keys: list[str] = []
+    if exams:
+        announce_key = f"exams-announced|{exams[0].due.isoformat()}|v1"
+        if STORE.unsent(announce_key):
+            announce_keys = [announce_key] + [
+                key for _, _, keys in exam_reminders for key in keys]
+    announce = bool(announce_keys)
     if not announce:
         reminders += exam_reminders
 
     # Exam-morning good luck (once per exam, from 8am until it starts)
-    luck = [d for d in exam_deadlines()
+    luck = [(d, f"{d.uid}|{d.due.isoformat()}|luck") for d in exams
             if d.due.date() == now.date() and now.time() >= GOOD_LUCK_AT
-            and now < d.due and _mark(f"{d.uid}|{d.due.isoformat()}|luck")]
+            and now < d.due]
+    luck = [(d, key) for d, key in luck if STORE.unsent(key)]
 
     # "How did it go?" poll once each exam ends
-    polls = [(name, code, end) for name, code, start, end in exam_windows()
-             if end <= now < end + POLL_WINDOW
-             and _mark(f"exam:{code}|{end.isoformat()}|poll")]
+    polls = [(name, code, f"exam:{code}|{end.isoformat()}|poll")
+             for name, code, start, end in exam_windows()
+             if end <= now < end + POLL_WINDOW]
+    polls = [(name, code, key) for name, code, key in polls if STORE.unsent(key)]
 
     # Celebration when the last exam ends
     windows = exam_windows()
     last_end = max((w[3] for w in windows), default=None)
-    freedom = bool(last_end) and last_end <= now < last_end + timedelta(hours=12) \
-        and _mark(f"freedom|{last_end.isoformat()}|party")
+    freedom_key = f"freedom|{last_end.isoformat()}|party" if last_end else None
+    freedom = bool(
+        last_end and last_end <= now < last_end + timedelta(hours=12)
+        and STORE.unsent(freedom_key))
 
     # Monday-morning cooked report (once per week)
-    weekly = False
+    weekly_key = None
     if now.weekday() == 0 and now.time() >= WEEKLY_REPORT_AT:
         stamp = datetime.combine(now.date(), WEEKLY_REPORT_AT, tzinfo=TZ)
-        weekly = _mark(f"weekly-cooked|{stamp.isoformat()}|report")
+        key = f"weekly-cooked|{stamp.isoformat()}|report"
+        if STORE.unsent(key):
+            weekly_key = key
 
-    personal = personal_reminders_due(deadlines, STORE, now)
+    personal = personal_reminders_due(deadlines, STORE, now, REMINDER_AT)
     digest_users = due_digest_users(now)
     prune(STORE, now)
     STORE.save()  # also the heartbeat the Docker healthcheck watches
 
-    public = moved or reminders or luck or weekly or announce or polls or freedom
+    public = moved or reminders or luck or weekly_key or announce or polls or freedom
     if not (public or personal or digest_users):
         await send_due_quotes(now)
         return
@@ -479,35 +511,50 @@ async def run_check() -> None:
         ch = await get_channel()
         if ch is None:
             log.error("Skipped public deadline notifications; channel unavailable")
+            # Nothing was marked sent, so reminders retry. Forget the new due
+            # dates too, so "moved" notices aren't swallowed.
+            for d, old in moved:
+                STORE.data["known"][d.uid] = old.isoformat()
         else:
             for d, old in moved:
-                await ch.send(embed=discord.Embed(
+                ok = await deliver(ch, [], embed=discord.Embed(
                     title="📅 Deadline moved",
                     description=f"{describe(d)}\nWas: <t:{int(old.timestamp())}:F>",
                     colour=discord.Colour.blue()))
+                if not ok:
+                    STORE.data["known"][d.uid] = old.isoformat()
             if announce:
-                await ch.send(embed=exams_embed(now, "🎓 Exams are coming! Here's the timetable"))
-            for d, days in reminders:
-                await ch.send(embed=reminder_embed(d, days), view=deadline_view(d))
-            for d in luck:
-                await ch.send(embed=discord.Embed(
+                await deliver(
+                    ch, announce_keys,
+                    embed=exams_embed(now, "🎓 Exams are coming! Here's the timetable"))
+            for d, days, keys in reminders:
+                await deliver(ch, keys, embed=reminder_embed(d, days),
+                              view=deadline_view(d))
+            for d, key in luck:
+                await deliver(ch, [key], embed=discord.Embed(
                     title="🍀 Good luck today!",
                     description=(f"{describe(d)}\n\nBring your **student card**, a pen, "
                                  "and get there 15 minutes early. You've got this 💪"),
                     colour=discord.Colour.green()))
-            if weekly:
-                await ch.send(embed=cooked_embed(now, "📊 Monday cooked report"))
-            for name, code, end in polls:
-                key = code.replace(" ", "")
-                await ch.send(embed=poll_embed(key, name), view=poll_view(key))
+            if weekly_key:
+                await deliver(ch, [weekly_key],
+                              embed=cooked_embed(now, "📊 Monday cooked report"))
+            for name, code, key in polls:
+                pkey = code.replace(" ", "")
+                await deliver(ch, [key], embed=poll_embed(pkey, name),
+                              view=poll_view(pkey))
             if freedom:
-                await ch.send(embed=freedom_embed(now))
+                await deliver(ch, [freedom_key], embed=freedom_embed(now))
 
     for user_id, deadline, markers, was_snoozed in personal:
         try:
             user = await client.fetch_user(user_id)
             await user.send(embed=reminder_embed(deadline, 0),
                             view=deadline_view(deadline))
+        except (discord.Forbidden, discord.NotFound) as e:
+            # DMs closed or user gone: retrying every 15 minutes won't help
+            log.warning("Can't DM deadline reminder to user %s, skipping: %s",
+                        user_id, e)
         except discord.DiscordException as e:
             log.warning("Couldn't DM deadline reminder to user %s: %s", user_id, e)
             continue
@@ -531,6 +578,9 @@ async def run_check() -> None:
         try:
             user = await client.fetch_user(user_id)
             await user.send(embed=embed)
+        except (discord.Forbidden, discord.NotFound) as e:
+            log.warning("Can't DM daily digest to user %s, skipping today: %s",
+                        user_id, e)
         except discord.DiscordException as e:
             log.warning("Couldn't DM daily digest to user %s: %s", user_id, e)
             continue
@@ -592,6 +642,11 @@ async def quote_cmd(inter: discord.Interaction,
     if inter.channel_id != CHANNEL_ID:
         await inter.response.send_message(
             f"Submit your quote in <#{CHANNEL_ID}>.", ephemeral=True)
+        return
+    if not QUOTE_WEEKENDS and now.weekday() >= 5:
+        await inter.response.send_message(
+            "Quote of the day takes the weekend off; try again on Monday.",
+            ephemeral=True)
         return
     if now.time() >= QUOTE_POST_AT:
         await inter.response.send_message(
@@ -802,6 +857,9 @@ async def alerts_enable_cmd(inter: discord.Interaction, days: str = "7,1") -> No
             ephemeral=True)
         return
     STORE.set_user_alerts(inter.user.id, True, values)
+    # Only remind about thresholds still ahead, not a DM per existing deadline
+    STORE.baseline_personal_alerts(
+        inter.user.id, all_deadlines(), datetime.now(TZ), REMINDER_AT)
     await inter.response.send_message(
         f"✅ Personal DMs enabled ({', '.join(map(str, sorted(set(values), reverse=True)))} "
         "days before deadlines). Make sure you can receive DMs from this server.",
@@ -874,7 +932,14 @@ async def remove_cmd(inter: discord.Interaction, id: int) -> None:
 async def refresh_cmd(inter: discord.Interaction) -> None:
     await inter.response.defer(thinking=True, ephemeral=True)
     ok = await fetch_moodle()
-    await run_check()
+    try:
+        await run_check()
+    except Exception:
+        log.exception("Manual refresh: reminder check failed")
+        await inter.followup.send(
+            "⚠️ Checked Moodle, but the reminder check hit an error. "
+            "It's in the logs and the bot will retry automatically.")
+        return
     n = sum(1 for d in moodle_cache if d.due > datetime.now(TZ))
     if ok:
         await inter.followup.send(f"🔄 Checked Moodle: {n} upcoming deadlines.")
