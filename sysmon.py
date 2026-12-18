@@ -24,6 +24,7 @@ import logging
 import math
 import os
 import shutil
+import random
 import time
 from datetime import datetime, timezone
 
@@ -286,6 +287,13 @@ def status_embed(snap: dict) -> discord.Embed:
 
 
 # -------------------------------------------------------------------- setup
+CRUISING_LINES = [
+    "✈️ Cruising at 35,000 ft. Please keep your seatbelt fastened.",
+    "✈️ Captain speaking: smooth air, no turbulence expected.",
+    "✈️ Tray tables up, uptime stable.",
+]
+
+
 def setup(client: discord.Client, store) -> None:
     state = store.data.setdefault("sysmon", {})
     state.setdefault("channel", None)
@@ -304,7 +312,8 @@ def setup(client: discord.Client, store) -> None:
         nas_up = fmt_duration(time.time() - psutil.boot_time())
         await inter.response.send_message(
             f"⏱️ Bot: **{bot_up}** since the last restart\n"
-            f"🖥️ NAS: **{nas_up}** since it booted")
+            f"🖥️ NAS: **{nas_up}** since it booted\n"
+            f"{random.choice(CRUISING_LINES)}")
 
     @app_commands.command(name="serveralerts",
                           description="Post NAS alerts in this channel, or turn them off (owner only)")

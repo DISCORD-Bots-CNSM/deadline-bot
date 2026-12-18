@@ -72,5 +72,13 @@ class LiveTests(unittest.TestCase):
         self.assertIn("mem_pct", s)
 
 
+class CruisingTests(unittest.TestCase):
+    def test_lines_are_short_and_flight_themed(self):
+        self.assertGreaterEqual(len(sysmon.CRUISING_LINES), 1)
+        for line in sysmon.CRUISING_LINES:
+            self.assertTrue(line.startswith("✈️"))
+            self.assertLess(len(line), 100)
+
+
 if __name__ == "__main__":
     unittest.main()
