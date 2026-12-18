@@ -102,7 +102,7 @@ def parse_moodle_ical(data: bytes | str, tz: ZoneInfo) -> list[Deadline]:
         title = _clean_title(str(ev.get("SUMMARY", "Untitled")))
         raw_uid = ev.get("UID")
         # Events without a UID must not all collapse into "moodle:None"
-        uid = str(raw_uid) if raw_uid else hashlib.sha1(
+        uid = str(raw_uid) if raw_uid else hashlib.sha256(
             f"{title}|{due.isoformat()}".encode()).hexdigest()[:16]
         course = ev.get("CATEGORIES")
         if course is not None:

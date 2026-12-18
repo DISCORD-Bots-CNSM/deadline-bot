@@ -8,7 +8,9 @@ ARG APP_GID=986
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core \
+# "upgrade" pulls in security fixes published since the base image was built
+RUN apt-get update && apt-get upgrade -y \
+ && apt-get install -y --no-install-recommends fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
