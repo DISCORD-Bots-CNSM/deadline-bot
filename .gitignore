@@ -7,3 +7,5 @@ data/
 backup-*/
 deploy/runner/.env
 deploy/runner/state/
+data.bak
+data.corrupt

@@ -6,8 +6,13 @@ from pathlib import Path
 
 from icalendar import Calendar
 
-from deadlines import (Deadline, Store, deadlines_to_ical, load_exams,
-                       personal_reminders_due, prune)
+from zoneinfo import ZoneInfo
+
+from deadlines import (Deadline, Store, deadlines_to_ical, due_reminders,
+                       find_moved, load_exams, parse_moodle_ical,
+                       pending_reminders, personal_reminders_due, prune)
+
+DUBLIN = ZoneInfo("Europe/Dublin")
 
 
 class StoreFeatureTests(unittest.TestCase):
@@ -102,6 +107,106 @@ class StoreFeatureTests(unittest.TestCase):
 
         self.assertEqual(self.store.data["personal_sent"], [])
         self.assertEqual(self.store.data["digest_sent"], [])
+
+
+class RegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "data.json")
+        self.now = datetime(2026, 12, 1, 12, tzinfo=DUBLIN)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_prune_handles_date_only_quote_markers(self):
+        self.store.data["sent"] = [
+            "quote-prompt|2026-11-30|v1", "quote-post|2026-09-01|v1"]
+        prune(self.store, self.now)  # used to raise TypeError (naive vs aware)
+        self.assertEqual(self.store.data["sent"], ["quote-prompt|2026-11-30|v1"])
+
+    def test_prune_keeps_unreadable_markers(self):
+        self.store.data["sent"] = ["weird"]
+        prune(self.store, self.now)
+        self.assertEqual(self.store.data["sent"], ["weird"])
+
+    def test_reminder_fires_at_reminder_time_not_due_time(self):
+        due = datetime(2026, 12, 8, 23, 59, tzinfo=DUBLIN)
+        d = Deadline("manual:1", "Lab", due)
+        early = datetime(2026, 12, 1, 8, 59, tzinfo=DUBLIN)
+        on_time = datetime(2026, 12, 1, 9, 0, tzinfo=DUBLIN)
+        self.assertEqual(pending_reminders([d], self.store, early, [7]), [])
+        self.assertEqual(len(pending_reminders([d], self.store, on_time, [7])), 1)
+
+    def test_pending_reminders_do_not_mark_until_told(self):
+        d = Deadline("manual:1", "Lab", self.now + timedelta(days=3))
+        first = pending_reminders([d], self.store, self.now, [7, 1])
+        again = pending_reminders([d], self.store, self.now, [7, 1])
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(again), 1)  # delivery failed: still pending
+        self.store.mark_sent(first[0][2])
+        self.assertEqual(pending_reminders([d], self.store, self.now, [7, 1]), [])
+
+    def test_due_reminders_marks_sent(self):
+        d = Deadline("manual:1", "Lab", self.now + timedelta(days=3))
+        self.assertEqual(len(due_reminders([d], self.store, self.now, [7])), 1)
+        self.assertEqual(due_reminders([d], self.store, self.now, [7]), [])
+
+    def test_baseline_skips_thresholds_already_passed(self):
+        d = Deadline("manual:1", "Lab", self.now + timedelta(days=3))
+        self.store.set_user_alerts(42, True, [7, 1])
+        self.store.baseline_personal_alerts(42, [d], self.now)
+        self.assertEqual(personal_reminders_due([d], self.store, self.now), [])
+        later = d.due - timedelta(hours=10)  # the 1-day reminder is still ahead
+        self.assertEqual(len(personal_reminders_due([d], self.store, later)), 1)
+
+    def test_snooze_dm_also_covers_regular_thresholds(self):
+        d = Deadline("manual:1", "Lab", self.now + timedelta(days=3))
+        self.store.set_user_alerts(42, True, [7])
+        self.store.snooze(42, d.uid, self.now - timedelta(minutes=1))
+        due = personal_reminders_due([d], self.store, self.now)
+        self.assertEqual(len(due), 1)
+        user_id, deadline, markers, snoozed = due[0]
+        self.store.finish_personal_reminder(user_id, deadline.uid, markers, snoozed)
+        self.assertEqual(personal_reminders_due([d], self.store, self.now), [])
+
+    def test_move_to_the_past_is_reported(self):
+        d = Deadline("manual:1", "Lab", self.now + timedelta(days=2))
+        find_moved([d], self.store, self.now)
+        d.due = self.now - timedelta(hours=1)
+        moved = find_moved([d], self.store, self.now)
+        self.assertEqual(len(moved), 1)
+
+    def _ical(self, body: str) -> bytes:
+        return ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n"
+                f"{body}END:VCALENDAR\r\n").encode()
+
+    def test_events_without_uid_get_distinct_ids(self):
+        body = ("BEGIN:VEVENT\r\nDTSTART:20261210T170000Z\r\nSUMMARY:A\r\nEND:VEVENT\r\n"
+                "BEGIN:VEVENT\r\nDTSTART:20261211T170000Z\r\nSUMMARY:B\r\nEND:VEVENT\r\n")
+        out = parse_moodle_ical(self._ical(body), DUBLIN)
+        self.assertEqual(len({d.uid for d in out}), 2)
+        self.assertNotIn("moodle:None", {d.uid for d in out})
+
+    def test_recurring_events_are_expanded(self):
+        start = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y%m%dT120000Z")
+        body = ("BEGIN:VEVENT\r\nUID:rec\r\nSUMMARY:Weekly quiz\r\n"
+                f"DTSTART:{start}\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nEND:VEVENT\r\n")
+        out = parse_moodle_ical(self._ical(body), DUBLIN)
+        self.assertEqual(len(out), 3)
+        self.assertEqual(len({d.uid for d in out}), 3)
+        self.assertEqual(out[1].due - out[0].due, timedelta(days=7))
+
+    def test_corrupt_store_falls_back_to_backup_then_defaults(self):
+        path = Path(self.temp.name) / "data.json"
+        self.store.add_manual("Lab", self.now + timedelta(days=2), "me")
+        self.store.add_manual("Lab 2", self.now + timedelta(days=3), "me")  # creates .bak
+        path.write_text("{ not json")
+        recovered = Store(path)
+        self.assertEqual(len(recovered.data["manual"]), 1)
+        self.assertTrue(path.with_suffix(".corrupt").exists())
+        path.with_suffix(".bak").write_text("also broken")
+        path.write_text("[]")
+        self.assertEqual(Store(path).data["manual"], [])
 
 
 class ExamConfigTests(unittest.TestCase):
