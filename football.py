@@ -34,6 +34,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 import standings
+from deadlines import IRISH_TZ, irish_time
 
 log = logging.getLogger("deadline-bot.football")
 
@@ -184,7 +185,9 @@ def fixture_line(ev: dict) -> str:
 
 
 def ts(dt: datetime, style: str) -> str:
-    return f"<t:{int(dt.timestamp())}:{style}>"  # shows in each person's own timezone
+    if style == "R":  # relative ("in 3 hours") is the same for everyone
+        return f"<t:{int(dt.timestamp())}:R>"
+    return irish_time(dt, style)  # absolute times are always Irish time
 
 
 def worst_player(team: str = "united") -> str:
@@ -374,7 +377,7 @@ class Football:
         if not preds:
             return []
         ko = kickoff(ev) or self.now()
-        month = self.d["table"].setdefault(ko.strftime("%Y-%m"), {})
+        month = self.d["table"].setdefault(ko.astimezone(IRISH_TZ).strftime("%Y-%m"), {})
         real = (ev["hs"] > ev["as"]) - (ev["hs"] < ev["as"])
         exact, right, wrong = [], [], []
         for uid, (h, a) in preds.items():
@@ -449,7 +452,7 @@ class Football:
             await ch.send(roast, allowed_mentions=discord.AllowedMentions(users=True), **extra)
 
     def table_embed(self) -> discord.Embed:
-        month = self.now().strftime("%Y-%m")
+        month = self.now().astimezone(IRISH_TZ).strftime("%Y-%m")
         rows = sorted(self.d["table"].get(month, {}).items(), key=lambda kv: -kv[1])
         medals = ["🥇", "🥈", "🥉"]
         text = "\n".join(f"{medals[i] if i < 3 else f'`{i + 1}.`'} <@{uid}> — **{pts}** pts"

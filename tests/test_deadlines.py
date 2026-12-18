@@ -9,7 +9,7 @@ from icalendar import Calendar
 from zoneinfo import ZoneInfo
 
 from deadlines import (Deadline, Store, deadlines_to_ical, due_reminders,
-                       find_moved, load_exams, parse_moodle_ical,
+                       find_moved, irish_time, load_exams, parse_moodle_ical,
                        pending_reminders, personal_reminders_due, prune)
 
 DUBLIN = ZoneInfo("Europe/Dublin")
@@ -123,6 +123,13 @@ class RegressionTests(unittest.TestCase):
             "quote-prompt|2026-11-30|v1", "quote-post|2026-09-01|v1"]
         prune(self.store, self.now)  # used to raise TypeError (naive vs aware)
         self.assertEqual(self.store.data["sent"], ["quote-prompt|2026-11-30|v1"])
+
+    def test_irish_time_text_ignores_input_timezone(self):
+        winter = datetime(2026, 12, 18, 23, 59, tzinfo=timezone.utc)
+        summer = datetime(2026, 7, 1, 22, 30, tzinfo=timezone.utc)  # 23:30 IST
+        self.assertEqual(irish_time(winter), "Fri 18 Dec 2026, 23:59 GMT")
+        self.assertEqual(irish_time(summer, "f"), "01 Jul 2026, 23:30 IST")
+        self.assertEqual(irish_time(summer, "t"), "23:30")
 
     def test_prune_keeps_unreadable_markers(self):
         self.store.data["sent"] = ["weird"]
