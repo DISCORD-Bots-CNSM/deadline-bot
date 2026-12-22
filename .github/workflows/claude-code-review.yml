@@ -1,0 +1,50 @@
+# Claude reviews each pull request once and comments on the lines with real bugs.
+# Master copy: https://github.com/Adam-Nix/claude-pr-review (change it there, then reinstall).
+name: Claude PR review
+
+on:
+  pull_request:
+    # No "synchronize": reviewing every push would burn through the Claude allowance.
+    types: [opened, ready_for_review]
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Claude review
+    # Forks and Dependabot get no secrets from GitHub, so their runs could only fail.
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    # Never self-hosted: a review must not run on the machine that hosts the live apps.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      # Needed to get the Claude GitHub App's token, which is what posts the comments.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
+          plugins: "code-review@claude-plugins-official"
+          prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
+          # The app's token can write to the repo whatever "permissions" says above, so the
+          # limits are set here. "default" mode refuses commands that are not allowed (the
+          # action's own default, auto mode, may run them). The deny list is a backup in case
+          # the repo's own .claude/settings.json allows more. It matches these exact forms
+          # only, so do not add broad rules such as Bash(git *) to that file.
+          claude_args: |
+            --permission-mode default
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*)"
+            --disallowedTools "Edit,Write,NotebookEdit,Bash(git commit:*),Bash(git push:*),Bash(gh pr merge:*),Bash(gh pr review:*),Bash(gh api:*)"
