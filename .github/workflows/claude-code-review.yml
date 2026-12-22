@@ -40,10 +40,11 @@ jobs:
           plugins: "code-review@claude-plugins-official"
           prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
           # The app's token can write to the repo whatever "permissions" says above, so the
-          # limits are set here. "default" mode refuses any tool that is not allowed (the
-          # action's own default, auto mode, does not). The deny list also beats any allow
-          # rule in the repo's own .claude/settings.json.
+          # limits are set here. "default" mode refuses commands that are not allowed (the
+          # action's own default, auto mode, may run them). The deny list is a backup in case
+          # the repo's own .claude/settings.json allows more. It matches these exact forms
+          # only, so do not add broad rules such as Bash(git *) to that file.
           claude_args: |
             --permission-mode default
-            --allowedTools "mcp__github_inline_comment__create_inline_comment"
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*)"
             --disallowedTools "Edit,Write,NotebookEdit,Bash(git commit:*),Bash(git push:*),Bash(gh pr merge:*),Bash(gh pr review:*),Bash(gh api:*)"
